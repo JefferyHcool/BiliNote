@@ -17,7 +17,7 @@ console_handler = logging.StreamHandler(sys.stdout)
 console_handler.setFormatter(formatter)
 
 # 文件输出
-file_handler = logging.FileHandler(LOG_DIR / "app.log", encoding="utf-8")
+file_handler = logging.FileHandler(LOG_DIR / "app.log", encoding="utf-8-sig")
 file_handler.setFormatter(formatter)
 
 # 获取日志器
