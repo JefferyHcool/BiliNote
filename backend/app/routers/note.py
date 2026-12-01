@@ -303,6 +303,28 @@ def get_task_status(task_id: str):
     })
 
 
+class ExportMarkdownRequest(BaseModel):
+    content: str
+    title: Optional[str] = "note"
+
+
+@router.post("/export_markdown")
+def export_markdown(data: ExportMarkdownRequest):
+    """导出 markdown：把其中的本地截图上传到 GitHub 图床并替换成直链。
+
+    图床未配置时原样返回（前端仍可下载，只是图片地址还是本地的）。
+    """
+    from app.services.image_bed import ImageBedConfigManager
+    from app.utils.export import ExportUtils
+
+    configured = ImageBedConfigManager().is_ready()
+    content = ExportUtils().replace_local_images_with_imagebed(data.content or "")
+    return R.success({
+        "content": content,
+        "imagebed_configured": configured,
+    })
+
+
 @router.get("/image_proxy")
 async def image_proxy(request: Request, url: str):
     headers = {

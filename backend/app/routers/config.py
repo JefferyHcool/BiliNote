@@ -148,6 +148,47 @@ def update_proxy_config(data: ProxyConfigRequest):
     })
 
 
+# ---- GitHub 图床配置（导出笔记时把本地截图换成永久直链）----
+
+class ImageBedConfigRequest(BaseModel):
+    enabled: bool
+    owner: Optional[str] = None
+    repo: Optional[str] = None
+    branch: Optional[str] = None
+    token: Optional[str] = None
+
+
+def _mask_token(token: str) -> str:
+    if not token:
+        return ""
+    if len(token) <= 8:
+        return "****"
+    return token[:4] + "****" + token[-4:]
+
+
+@router.get("/imagebed_config")
+def get_imagebed_config():
+    from app.services.image_bed import ImageBedConfigManager
+    cfg = ImageBedConfigManager().get_config()
+    # token 不回传明文，只给掩码，前端留空表示不修改
+    cfg["token_masked"] = _mask_token(cfg.pop("token"))
+    return R.success(data=cfg)
+
+
+@router.post("/imagebed_config")
+def update_imagebed_config(data: ImageBedConfigRequest):
+    from app.services.image_bed import ImageBedConfigManager
+    cfg = ImageBedConfigManager().update_config(
+        enabled=data.enabled,
+        owner=data.owner,
+        repo=data.repo,
+        branch=data.branch,
+        token=data.token,
+    )
+    cfg["token_masked"] = _mask_token(cfg.pop("token"))
+    return R.success(data=cfg)
+
+
 # ---- Whisper 模型下载状态 & 下载触发 ----
 # 下载状态（downloading / done / failed + 失败原因）统一交给 model_download_state 维护，
 # 「触发下载」与「查询状态」共享同一份进程内内存态。失败原因会随状态接口透传给前端，

@@ -19,6 +19,7 @@ import 'katex/dist/katex.min.css'
 import 'github-markdown-css/github-markdown-light.css'
 import { ScrollArea } from '@/components/ui/scroll-area.tsx'
 import { useTaskStore } from '@/store/taskStore'
+import request from '@/utils/request'
 import { noteStyles } from '@/constant/note.ts'
 import { MarkdownHeader } from '@/pages/HomePage/components/MarkdownHeader.tsx'
 import TranscriptViewer from '@/pages/HomePage/components/transcriptViewer.tsx'
@@ -403,16 +404,42 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
       URL.revokeObjectURL(url)
     },
   }
-  const handleDownload = () => {
+  const handleDownload = async () => {
     const task = getCurrentTask()
     const name = task?.audioMeta.title || 'note'
-    const blob = new Blob([selectedContent], { type: 'text/markdown;charset=utf-8' })
+    let content = selectedContent
+    // 有本地截图时先让后端上传到 GitHub 图床并替换成直链，
+    // 这样下载的文档离开本机也能显示图片。失败则退回原内容，保证下载不中断。
+    if (content.includes('/static/')) {
+      const toastId = toast.loading('正在把图片上传到图床…')
+      try {
+        const res: any = await request.post(
+          '/export_markdown',
+          { content, title: name },
+          { timeout: 120000, suppressToast: true }
+        )
+        if (res?.content) {
+          content = res.content
+          toast.success(
+            res.imagebed_configured ? '图片已替换为云端地址' : '图床未配置，图片仍是本地地址',
+            { id: toastId }
+          )
+        } else {
+          toast.dismiss(toastId)
+        }
+      } catch (e) {
+        console.error('图床处理失败，按原内容下载', e)
+        toast.error('图片上传失败，已按原内容下载', { id: toastId })
+      }
+    }
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
     link.download = `${name}.md`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
+    URL.revokeObjectURL(link.href)
   }
 
   if (status === 'loading') {

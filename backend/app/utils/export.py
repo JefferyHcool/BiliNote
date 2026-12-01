@@ -66,6 +66,58 @@ class ExportUtils:
         """
         return os.path.normpath(os.path.abspath(path))
 
+    def _resolve_local_image(self, img_path: str):
+        """把 markdown 里的图片地址解析成本地文件绝对路径，解析不到返回 None。"""
+        if img_path.startswith(('http://', 'https://', 'data:')):
+            return None
+        if img_path.startswith('/static/'):
+            abs_path = os.path.join(BASE_DIR, img_path.lstrip('/'))
+        else:
+            candidates = [
+                os.path.join(STATIC_BASE, img_path) if STATIC_BASE else '',
+                os.path.abspath(img_path),
+                os.path.join(BASE_DIR, img_path),
+            ]
+            abs_path = next(
+                (p for p in candidates if p and os.path.exists(self._get_normalized_path(p))),
+                None,
+            )
+            if abs_path is None:
+                return None
+        abs_path = self._get_normalized_path(abs_path)
+        return abs_path if os.path.exists(abs_path) else None
+
+    def replace_local_images_with_imagebed(self, content: str) -> str:
+        """把 markdown 里的本地图片上传到 GitHub 图床并替换成直链。
+
+        图床未配置或某张图上传失败时保留原地址，不中断导出。
+        """
+        from app.services.image_bed import GitHubImageBed, ImageBedConfigManager
+
+        if not ImageBedConfigManager().is_ready():
+            print('图床未配置，保留本地图片地址')
+            return content
+
+        bed = GitHubImageBed()
+        cache = {}
+
+        def repl(match):
+            alt_text = match.group(1) or ''
+            img_path = match.group(2).strip()
+            local = self._resolve_local_image(img_path)
+            if not local:
+                return match.group(0)
+            if local not in cache:
+                cache[local] = bed.upload(local)
+            url = cache[local]
+            if not url:
+                print(f'图床上传失败，保留原地址: {img_path}')
+                return match.group(0)
+            print(f'图片已替换为图床直链: {img_path}')
+            return f'![{alt_text}]({url})'
+
+        return re.sub(r'!\[([^\]]*)\]\(([^)]+)\)', repl, content)
+
     def _replace_static_paths_with_absolute(self, content: str) -> str:
         """
         将 Markdown 中的图片路径替换为 base64 内嵌格式
