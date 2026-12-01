@@ -113,11 +113,33 @@ class DouyinDownloader(Downloader):
     def __init__(self, cookie=None):
         super().__init__()
         self.headers_config = DouyinConfig.HEADERS.copy()
-        self.headers_config["Cookie"] = cfm.get('douyin')
+        _cookie = cfm.get('douyin')
+        self.headers_config["Cookie"] = _cookie
+        # 抖音 ArgusSecurityPlugin 会对 aweme/detail 等接口做前置风控：
+        # 缺少 x-tt-argus 头（当前网关不校验其值）和 uifid 头时，
+        # 会返回 403 "Blocked by ArgusSecurityPlugin Uifid Not Found"。
+        self.headers_config["x-tt-argus"] = "1"
+        _uifid = self._cookie_value(_cookie, "UIFID") or self._cookie_value(_cookie, "UIFID_TEMP")
+        if _uifid:
+            self.headers_config["uifid"] = _uifid
         print(self.headers_config)
         self.proxies_config = DouyinConfig.PROXIES.copy()
         self.ttwid_config = DouyinConfig.TTWID.copy()
         self.ms_token_config = DouyinConfig.MS_TOKEN.copy()
+
+    @staticmethod
+    def _cookie_value(cookie, name):
+        """从 Cookie 字符串中提取指定字段（大小写不敏感），取不到返回 None。"""
+        if not cookie:
+            return None
+        for part in cookie.split(";"):
+            part = part.strip()
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            if k.strip().lower() == name.lower():
+                return v.strip()
+        return None
 
     @staticmethod
     def find_url(string: str) -> list:

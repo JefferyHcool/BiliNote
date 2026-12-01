@@ -3,9 +3,6 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "pnpm": {
-    "onlyBuiltDependencies": ["esbuild", "core-js"]
-  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
