@@ -17,6 +17,11 @@ from app.exceptions.note import NoteError
 from app.services.note import NoteGenerator, logger
 from app.services.task_serial_executor import task_serial_executor
 from app.utils.response import ResponseWrapper as R
+from app.utils.subtitle_parser import (
+    SUBTITLE_EXTENSIONS,
+    SubtitleParseError,
+    parse_subtitle,
+)
 from app.utils.url_parser import extract_video_id, normalize_video_url
 from app.validators.video_url_validator import is_supported_video_url
 from fastapi import APIRouter, Request, HTTPException
@@ -36,6 +41,7 @@ class RecordRequest(BaseModel):
 
 
 class VideoRequest(BaseModel):
+    # 视频链接必填：导入本地字幕只是用来替代转写，视频本身照常提交
     video_url: str
     platform: str
     quality: DownloadQuality
@@ -50,8 +56,8 @@ class VideoRequest(BaseModel):
     video_understanding: Optional[bool] = False
     video_interval: Optional[int] = 0
     grid_size: Optional[list] = []
-    # 客户端（如浏览器插件）已经在用户浏览器里抓到字幕，直接传给后端复用，
-    # 跳过 download_subtitles 和音频转写。形如：
+    # 客户端（如浏览器插件）已经在用户浏览器里抓到字幕，或用户导入了本地字幕，
+    # 直接传给后端复用，跳过 download_subtitles 和音频转写。形如：
     #   {"language": "zh", "full_text": "...", "segments": [{"start","end","text"}, ...]}
     prefetched_transcript: Optional[dict] = None
 
@@ -66,6 +72,8 @@ class VideoRequest(BaseModel):
 
     @field_validator("video_url")
     def validate_supported_url(cls, v):
+        if not str(v).strip():
+            raise NoteError(code=400, message="视频链接不能为空")
         url = str(v)
         parsed = urlparse(url)
         if parsed.scheme in ("http", "https"):
@@ -79,6 +87,28 @@ class VideoRequest(BaseModel):
 
 NOTE_OUTPUT_DIR = os.getenv("NOTE_OUTPUT_DIR", "note_results")
 UPLOAD_DIR = "uploads"
+# 本地字幕文件上限，防止误传视频/压缩包把内存打满
+MAX_SUBTITLE_BYTES = 20 * 1024 * 1024
+PREFETCHED_SOURCE = "prefetched"
+
+
+def _drop_prefetched_transcript_cache(task_id: str) -> None:
+    """重试时用户已移除字幕（请求不再带 prefetched_transcript），清掉上次预取的缓存。
+
+    只动带来源标记的文件：平台字幕 / 转写产生的缓存要保留，避免 LLM 失败重试时重新转写。
+    """
+    target = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_transcript.json")
+    if not os.path.exists(target):
+        return
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            should_drop = json.load(f).get("source") == PREFETCHED_SOURCE
+        # 必须在 with 之外删：Windows 下句柄未释放时删除会报 WinError 32
+        if should_drop:
+            os.remove(target)
+            logger.info(f"重试不再携带字幕，已清理预取字幕缓存: {target}")
+    except Exception as e:
+        logger.warning(f"清理预取字幕缓存失败 (task_id={task_id}): {e}")
 
 
 def save_note_to_file(task_id: str, note):
@@ -96,14 +126,17 @@ def _persist_prefetched_transcript(task_id: str, transcript: dict) -> None:
     segments = transcript.get("segments") or []
     cleaned_segments = []
     for s in segments:
-        text = (s.get("text") or "").strip()
+        if not isinstance(s, dict):
+            continue
+        text = str(s.get("text") or "").strip()
         if not text:
             continue
-        cleaned_segments.append({
-            "start": float(s.get("start", 0)),
-            "end": float(s.get("end", 0)),
-            "text": text,
-        })
+        try:
+            start = float(s.get("start") or 0)
+            end = float(s.get("end") or 0)
+        except (TypeError, ValueError):
+            start, end = 0.0, 0.0
+        cleaned_segments.append({"start": start, "end": max(end, start), "text": text})
     if not cleaned_segments:
         raise ValueError("prefetched_transcript 没有可用的 segments")
 
@@ -112,6 +145,8 @@ def _persist_prefetched_transcript(task_id: str, transcript: dict) -> None:
         "language": transcript.get("language") or "zh",
         "full_text": full_text,
         "segments": cleaned_segments,
+        # 来源标记：重试时若不再带字幕，据此判断要不要清掉这份缓存
+        "source": PREFETCHED_SOURCE,
     }
 
     os.makedirs(NOTE_OUTPUT_DIR, exist_ok=True)
@@ -186,6 +221,40 @@ async def upload(file: UploadFile = File(...)):
     return R.success({"url": f"/uploads/{file.filename}"})
 
 
+@router.post("/parse_subtitle")
+async def parse_local_subtitle(file: UploadFile = File(...)):
+    """解析用户导入的本地字幕文件（srt/vtt/ass/ssa/lrc/txt/json）。
+
+    只做解析，不落盘：返回统一的 segments 结构，前端确认后随 generate_note 的
+    prefetched_transcript 一起提交，从而跳过平台字幕抓取与语音转写。
+    """
+    try:
+        raw = await file.read()
+        if len(raw) > MAX_SUBTITLE_BYTES:
+            return R.error(msg=f"字幕文件过大（上限 {MAX_SUBTITLE_BYTES // (1024 * 1024)}MB）", code=400)
+        if not raw:
+            return R.error(msg="字幕文件内容为空", code=400)
+
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext and ext not in SUBTITLE_EXTENSIONS:
+            return R.error(
+                msg=f"暂不支持 {ext} 格式，请导入 {' / '.join(sorted(SUBTITLE_EXTENSIONS))}",
+                code=400,
+            )
+
+        result = parse_subtitle(raw, filename=file.filename or "")
+        logger.info(
+            f"解析本地字幕成功: {file.filename} format={result['format']} "
+            f"segments={result['segment_count']} has_ts={result['has_timestamps']}"
+        )
+        return R.success(result)
+    except SubtitleParseError as e:
+        return R.error(msg=str(e), code=400)
+    except Exception as e:
+        logger.error(f"解析本地字幕失败: {e}", exc_info=True)
+        return R.error(msg=f"字幕解析失败：{e}", code=500)
+
+
 @router.post("/generate_note")
 def generate_note(data: VideoRequest, background_tasks: BackgroundTasks):
     try:
@@ -228,12 +297,16 @@ def generate_note(data: VideoRequest, background_tasks: BackgroundTasks):
         # 统一先写入 PENDING，表示已进入队列等待串行执行
         NoteGenerator()._update_status(task_id, TaskStatus.PENDING)
 
-        # 客户端已经抓好字幕的话，写到转写缓存文件，NoteGenerator 的 cache-hit 逻辑会直接用上
+        # 客户端已经抓好字幕（或用户导入了本地字幕）的话，写到转写缓存文件，
+        # NoteGenerator 的 cache-hit 逻辑会直接用上，跳过平台字幕抓取与音频转写
         if data.prefetched_transcript:
             try:
                 _persist_prefetched_transcript(task_id, data.prefetched_transcript)
             except Exception as e:
                 logger.warning(f"写入预取字幕失败 (task_id={task_id}): {e}")
+        elif data.task_id:
+            # 重试且不再带字幕：用户移除了上次导入的字幕，别再复用旧缓存
+            _drop_prefetched_transcript_cache(task_id)
 
         background_tasks.add_task(run_note_task, task_id, data.video_url, data.platform, data.quality, data.link,
                                   data.screenshot, data.model_name, data.provider_id, data.format, data.style,
