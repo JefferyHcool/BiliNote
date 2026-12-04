@@ -7,15 +7,16 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form.tsx'
-import { useEffect,useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 
-import { Info, Loader2, Plus } from 'lucide-react'
+import { Info, Loader2, Plus, FileText, X } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert.tsx'
 import { generateNote } from '@/services/note.ts'
 import { uploadFile } from '@/services/upload.ts'
+import { parseSubtitleFile, type ParsedSubtitle } from '@/services/subtitle.ts'
 import { useTaskStore } from '@/store/taskStore'
 import { useModelStore } from '@/store/modelStore'
 import {
@@ -64,25 +65,25 @@ const formSchema = z
       .optional(),
   })
   .superRefine(({ video_url, platform }, ctx) => {
-    if (platform === 'local') {
-      if (!video_url) {
-        ctx.addIssue({ code: 'custom', message: '本地视频路径不能为空', path: ['video_url'] })
-      }
+    // 视频链接必填：导入本地字幕只是用来替代转写，不影响这里的校验
+    if (!video_url) {
+      ctx.addIssue({
+        code: 'custom',
+        message: platform === 'local' ? '本地视频路径不能为空' : '视频链接不能为空',
+        path: ['video_url'],
+      })
+      return
     }
-    else {
-      if (!video_url) {
-        ctx.addIssue({ code: 'custom', message: '视频链接不能为空', path: ['video_url'] })
-      }
-      else {
-        try {
-          const url = new URL(withScheme(video_url))
-          if (!['http:', 'https:'].includes(url.protocol))
-            throw new Error()
-        }
-        catch {
-          ctx.addIssue({ code: 'custom', message: '请输入正确的视频链接', path: ['video_url'] })
-        }
-      }
+
+    if (platform === 'local') return
+
+    try {
+      const url = new URL(withScheme(video_url))
+      if (!['http:', 'https:'].includes(url.protocol))
+        throw new Error()
+    }
+    catch {
+      ctx.addIssue({ code: 'custom', message: '请输入正确的视频链接', path: ['video_url'] })
     }
   })
 
@@ -130,11 +131,138 @@ const CheckboxGroup = ({
   </div>
 )
 
+/* -------------------- 本地字幕导入 -------------------- */
+const SUBTITLE_ACCEPT = '.srt,.vtt,.ass,.ssa,.lrc,.txt,.json'
+const SUBTITLE_MAX_BYTES = 20 * 1024 * 1024
+
+const formatDuration = (seconds: number) => {
+  if (!seconds || seconds <= 0) return ''
+  const total = Math.round(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`
+}
+
+const SubtitleImporter = ({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: ParsedSubtitle | null
+  onChange: (v: ParsedSubtitle | null) => void
+  disabled?: boolean
+}) => {
+  const [parsing, setParsing] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const handleFile = async (file?: File | null) => {
+    if (!file || disabled) return
+    if (file.size > SUBTITLE_MAX_BYTES) {
+      toast.error('字幕文件不能超过 20MB')
+      return
+    }
+    setParsing(true)
+    try {
+      const parsed = await parseSubtitleFile(file)
+      onChange(parsed)
+      if (parsed.truncated) {
+        toast('字幕过长，只导入了前 20000 段', { icon: '⚠️' })
+      } else {
+        toast.success(`已导入字幕：${parsed.segment_count} 段`)
+      }
+    } catch (e) {
+      // 拦截器已弹 toast，这里只做兜底
+      console.error('字幕解析失败：', e)
+    } finally {
+      setParsing(false)
+      if (inputRef.current) inputRef.current.value = ''
+    }
+  }
+
+  if (value) {
+    const meta = [
+      `${value.segment_count} 段`,
+      value.format.toUpperCase(),
+      value.has_timestamps ? formatDuration(value.duration) : '无时间戳',
+    ].filter(Boolean)
+
+    return (
+      <div className="flex items-center gap-3 rounded-md border bg-muted/40 px-3 py-2">
+        <FileText className="h-5 w-5 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm">{value.filename || '本地字幕'}</p>
+          <p className="text-xs text-muted-foreground">{meta.join(' · ')}</p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={disabled}
+          onClick={() => onChange(null)}
+          title="移除字幕"
+        >
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={SUBTITLE_ACCEPT}
+        className="hidden"
+        onChange={e => handleFile(e.target.files?.[0])}
+      />
+      <div
+        className={[
+          'flex h-20 cursor-pointer items-center justify-center rounded-md border-2 border-dashed transition-colors',
+          dragging ? 'border-primary bg-primary/5' : 'border-gray-300 hover:border-primary',
+          disabled ? 'pointer-events-none opacity-50' : '',
+        ].join(' ')}
+        onDragOver={e => {
+          e.preventDefault()
+          e.stopPropagation()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={e => {
+          e.preventDefault()
+          setDragging(false)
+          handleFile(e.dataTransfer.files?.[0])
+        }}
+        onClick={() => inputRef.current?.click()}
+      >
+        {parsing ? (
+          <p className="flex items-center gap-2 text-sm text-blue-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> 解析中…
+          </p>
+        ) : (
+          // 左栏只有 ~300px 宽，固定两行，避免长文案被挤成三行
+          <p className="px-2 text-center text-sm text-gray-500">
+            拖拽字幕到这里，或点击选择
+            <br />
+            <span className="text-xs text-gray-400">srt / vtt / ass / lrc / txt / json</span>
+          </p>
+        )}
+      </div>
+    </>
+  )
+}
+
 /* -------------------- 主组件 -------------------- */
 const NoteForm = () => {
   const navigate = useNavigate();
   const [isUploading, setIsUploading] = useState(false)
   const [uploadSuccess, setUploadSuccess] = useState(false)
+  /* ---- 导入的本地字幕（不放进表单值里，避免 react-hook-form 深拷贝大对象） ---- */
+  const [subtitle, setSubtitle] = useState<ParsedSubtitle | null>(null)
   /* ---- 全局状态 ---- */
   const { addPendingTask, currentTaskId, setCurrentTask, getCurrentTask, retryTask } =
     useTaskStore()
@@ -159,6 +287,9 @@ const NoteForm = () => {
   const platform = useWatch({ control: form.control, name: 'platform' }) as string
   const videoUnderstandingEnabled = useWatch({ control: form.control, name: 'video_understanding' })
   const editing = currentTask && currentTask.id
+
+  /* 无时间戳字幕无法做原片跳转 / 截图定位 */
+  const timingUnavailable = !!subtitle && !subtitle.has_timestamps
 
   const goModelAdd = () => {
     navigate("/settings/model");
@@ -189,6 +320,23 @@ const NoteForm = () => {
       grid_size: formData.grid_size ?? [2, 2],
       format: formData.format ?? [],
     })
+
+    // 恢复导入过的字幕，保证「重新生成」时不用再传一遍文件
+    const prefetched = formData.prefetched_transcript
+    if (prefetched?.segments?.length) {
+      setSubtitle({
+        filename: prefetched.filename || prefetched.title || '本地字幕',
+        format: prefetched.format || 'local',
+        language: prefetched.language || 'zh',
+        has_timestamps: prefetched.has_timestamps ?? true,
+        segment_count: prefetched.segments.length,
+        duration: prefetched.duration || 0,
+        full_text: prefetched.full_text || '',
+        segments: prefetched.segments,
+      })
+    } else {
+      setSubtitle(null)
+    }
   }, [
     // 当下面任意一个变了，就重新 reset
     currentTaskId,
@@ -199,6 +347,15 @@ const NoteForm = () => {
   ])
 
   /* ---- 帮助函数 ---- */
+  // 无时间戳字幕无法做原片跳转 / 截图，清掉已勾选的对应格式
+  useEffect(() => {
+    if (timingUnavailable) {
+      const current = form.getValues('format') || []
+      const next = current.filter(f => f !== 'link' && f !== 'screenshot')
+      if (next.length !== current.length) form.setValue('format', next)
+    }
+  }, [timingUnavailable, form])
+
   const isGenerating = () => !['SUCCESS', 'FAILED', undefined].includes(getCurrentTask()?.status)
   const generating = isGenerating()
   const handleFileUpload = async (file: File, cb: (url: string) => void) => {
@@ -221,13 +378,26 @@ const NoteForm = () => {
   }
 
   const onSubmit = async (values: NoteFormValues) => {
-    console.log('Not even go here')
-    const payload: NoteFormValues = {
+    const payload = {
       ...values,
       video_url:
         values.platform === 'local' ? values.video_url : withScheme(values.video_url || ''),
       provider_id: modelList.find(m => m.model_name === values.model_name)!.provider_id,
       task_id: currentTaskId || '',
+      // 导入了本地字幕就随任务一起提交，后端命中后跳过平台字幕/语音转写
+      prefetched_transcript: subtitle
+        ? {
+            language: subtitle.language,
+            full_text: subtitle.full_text,
+            segments: subtitle.segments,
+            title: subtitle.filename.replace(/\.[^.]+$/, '') || '本地字幕',
+            // 原始文件名单独存，提交后回填卡片时显示用
+            filename: subtitle.filename,
+            duration: subtitle.duration,
+            has_timestamps: subtitle.has_timestamps,
+            format: subtitle.format,
+          }
+        : undefined,
     }
     if (currentTaskId) {
       retryTask(currentTaskId, payload)
@@ -332,12 +502,12 @@ const NoteForm = () => {
                 </FormItem>
               )}
             />
-            {/* 链接输入 / 上传框 */}
+            {/* 链接输入 / 上传框。min-w-0 必须加：输入框有固有最小宽度，否则会把 flex-1 撑出面板 */}
             <FormField
               control={form.control}
               name="video_url"
               render={({ field }) => (
-                <FormItem className="flex-1">
+                <FormItem className="min-w-0 flex-1">
                   {platform === 'local' ? (
                     <>
                       <Input disabled={!!editing} placeholder="请输入本地视频路径" {...field} />
@@ -397,6 +567,21 @@ const NoteForm = () => {
               </FormItem>
             )}
           />
+
+          {/* 本地字幕导入：导入后跳过平台字幕抓取与语音转写 */}
+          <SectionHeader
+            title="本地字幕（可选）"
+            tip="支持 srt / vtt / ass / ssa / lrc / txt / json。导入后用这份字幕代替语音转写（视频照常处理，不下载音频做识别）；留空则自动抓取平台字幕或转写音频。"
+          />
+          <SubtitleImporter value={subtitle} onChange={setSubtitle} disabled={!!editing} />
+          {timingUnavailable && (
+            <Alert variant="warning" className="text-sm">
+              <AlertDescription>
+                该字幕没有时间戳，已关闭「原片跳转」和「原片截图」。
+              </AlertDescription>
+            </Alert>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             {/* 模型选择 */}
             {
@@ -554,8 +739,8 @@ const NoteForm = () => {
                   value={field.value}
                   onChange={field.onChange}
                   disabledMap={{
-                    link: platform === 'local',
-                    screenshot: !videoUnderstandingEnabled,
+                    link: platform === 'local' || timingUnavailable,
+                    screenshot: !videoUnderstandingEnabled || timingUnavailable,
                   }}
                 />
                 <FormMessage />

@@ -102,10 +102,14 @@ class LocalDownloader(Downloader, ABC):
             video_url: str,
             output_dir: str = None,
             quality: DownloadQuality = "fast",
-            need_video: Optional[bool] = False
+            need_video: Optional[bool] = False,
+            skip_download: bool = False,
     ) -> AudioDownloadResult:
         """
         处理本地文件路径，返回音频元信息
+
+        :param skip_download: 已通过本地字幕拿到文本时置 True，不再做 mp3 转码，
+            只返回元信息（封面尽量提取，失败忽略），避免白白等一次 FFmpeg。
         """
         if video_url.startswith('/uploads'):
             project_root = os.getcwd()
@@ -117,8 +121,26 @@ class LocalDownloader(Downloader, ABC):
 
         file_name = os.path.basename(video_url)
         title, _ = os.path.splitext(file_name)
-        print(title, file_name,video_url)
-        file_path=self.convert_to_mp3(video_url)
+
+        if skip_download:
+            cover_url = None
+            try:
+                cover_url = save_cover_to_static(self.extract_cover(video_url))
+            except Exception as e:
+                print(f'封面提取失败（忽略）: {e}')
+            return AudioDownloadResult(
+                file_path="",
+                title=title,
+                duration=0,
+                cover_url=cover_url,
+                platform="local",
+                video_id=title,
+                raw_info={'path': video_url},
+                video_path=video_url if need_video else None,
+            )
+
+        print(title, file_name, video_url)
+        file_path = self.convert_to_mp3(video_url)
         cover_path = self.extract_cover(video_url)
         cover_url = save_cover_to_static(cover_path)
 

@@ -14,6 +14,14 @@ export const generateNote = async (data: {
   video_understand?: boolean
   video_interval?: number
   grid_size: Array<number>
+  /** 导入的本地字幕：后端命中即跳过平台字幕抓取与语音转写 */
+  prefetched_transcript?: {
+    language?: string
+    full_text: string
+    segments: Array<{ start: number; end: number; text: string }>
+    title?: string
+    duration?: number
+  }
 }) => {
   try {
     console.log('generateNote', data)
