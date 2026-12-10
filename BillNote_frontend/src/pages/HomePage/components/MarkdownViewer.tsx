@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, memo, FC } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Button } from '@/components/ui/button.tsx'
-import { Copy, Download, ArrowRight, Play, ExternalLink } from 'lucide-react'
+import { Copy, ArrowRight, Play, ExternalLink } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Error from '@/components/Lottie/error.tsx'
 import Loading from '@/components/Lottie/Loading.tsx'
@@ -49,6 +49,19 @@ const steps = [
 
 const remarkPlugins = [gfm, remarkMath]
 const rehypePlugins = [rehypeKatex, rehypeSlug]
+
+const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+const safeDownloadName = (name: string) =>
+  name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'note'
+
+async function revealDownloadFolder() {
+  const [{ downloadDir }, { open }] = await Promise.all([
+    import('@tauri-apps/api/path'),
+    import('@tauri-apps/plugin-shell'),
+  ])
+  await open(await downloadDir())
+}
 
 /**
  * 构建 ReactMarkdown components 对象，baseURL 用于修正图片路径。
@@ -403,16 +416,56 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
       URL.revokeObjectURL(url)
     },
   }
-  const handleDownload = () => {
+  const handleDownload = async () => {
+    const content = selectedContent.trim()
+    if (!content) {
+      toast.error('当前没有可导出的内容')
+      return
+    }
+
     const task = getCurrentTask()
-    const name = task?.audioMeta.title || 'note'
-    const blob = new Blob([selectedContent], { type: 'text/markdown;charset=utf-8' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `${name}.md`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
+    const name = safeDownloadName(task?.audioMeta.title || 'note')
+
+    try {
+      const blob = new Blob([selectedContent], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${name}.md`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      // Keep the object URL alive until the browser has started the download.
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+
+      if (isTauriRuntime) {
+        toast.custom(
+          t => (
+            <span className="flex items-center gap-3">
+              <span>Markdown 已导出到系统下载目录</span>
+              <button
+                type="button"
+                className="text-primary font-medium underline underline-offset-2"
+                onClick={() => {
+                  toast.dismiss(t.id)
+                  void revealDownloadFolder().catch(() => {
+                    toast.error('无法打开下载目录')
+                  })
+                }}
+              >
+                打开文件夹
+              </button>
+            </span>
+          ),
+          { duration: 6000 },
+        )
+      } else {
+        toast.success('Markdown 已开始下载')
+      }
+    } catch (error) {
+      console.error('Failed to export Markdown', error)
+      toast.error('导出失败，请重试')
+    }
   }
 
   if (status === 'loading') {
