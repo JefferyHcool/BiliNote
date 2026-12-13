@@ -41,6 +41,7 @@ export async function getManifest() {
       'sidePanel',
       'contextMenus',
       'cookies',
+      'alarms',
     ],
     host_permissions: ['*://*/*'],
     content_scripts: [

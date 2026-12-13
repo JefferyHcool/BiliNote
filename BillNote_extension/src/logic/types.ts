@@ -129,7 +129,23 @@ export interface Settings {
   video_interval: number
   // 拼图网格 [rows, cols]，每张拼图最多 rows*cols 帧。默认 [2,2]
   grid_size: [number, number]
+  // 自动定时同步浏览器 Cookie 到本地后端（避免 YouTube/B 站令牌轮换过期）
+  autoSyncCookies: boolean
+  // 自动同步周期（分钟），默认 30
+  cookieSyncIntervalMinutes: number
+  // 参与自动同步的平台列表，默认 ['bilibili', 'youtube']
+  autoSyncPlatforms: Array<Exclude<Platform, 'local'>>
 }
+
+export interface CookiePlatformSyncStatus {
+  lastSyncAt: number
+  count: number
+  hash: string
+  status: 'synced' | 'unchanged' | 'empty' | 'error'
+  error?: string
+}
+
+export type CookieSyncStateMap = Partial<Record<Exclude<Platform, 'local'>, CookiePlatformSyncStatus>>
 
 export interface ProviderUpdatePayload {
   id: string
