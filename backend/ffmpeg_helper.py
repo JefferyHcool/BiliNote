@@ -43,18 +43,14 @@ def check_ffmpeg_exists() -> bool:
     ffmpeg_bin_path = os.getenv("FFMPEG_BIN_PATH")
     logger.info(f"FFMPEG_BIN_PATH: {ffmpeg_bin_path}")
     if ffmpeg_bin_path and os.path.isdir(ffmpeg_bin_path):
-        os.environ["PATH"] = ffmpeg_bin_path + os.pathsep + os.environ.get("PATH", "")
+        # deploy_status calls this repeatedly; keep the configured directory at
+        # the front without growing PATH on every health check.
+        path_dirs = os.environ.get("PATH", "").split(os.pathsep)
+        configured = os.path.normcase(os.path.normpath(ffmpeg_bin_path))
+        if os.path.normcase(os.path.normpath(path_dirs[0])) != configured:
+            path_dirs = [path for path in path_dirs if os.path.normcase(os.path.normpath(path)) != configured]
+            os.environ["PATH"] = os.pathsep.join([ffmpeg_bin_path, *path_dirs])
         logger.info(f"使用FFMPEG_BIN_PATH: {ffmpeg_bin_path}")
-    else:
-        # 遍历系统PATH寻找ffmpeg.exe
-        system_path = os.environ.get("PATH", "")
-        path_dirs = system_path.split(os.pathsep)
-        for path_dir in path_dirs:
-            ffmpeg_exe_path = os.path.join(path_dir, "ffmpeg.exe")
-            if os.path.isfile(ffmpeg_exe_path):
-                os.environ["PATH"] = path_dir + os.pathsep + system_path
-                logger.info(f"在系统PATH中找到ffmpeg: {path_dir}")
-                break
     try:
         subprocess.run(["ffmpeg", "-version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         logger.info("ffmpeg 已安装")
