@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, memo, FC } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Button } from '@/components/ui/button.tsx'
-import { Copy, Download, ArrowRight, Play, ExternalLink } from 'lucide-react'
+import { Copy, ArrowRight, Play, ExternalLink } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Error from '@/components/Lottie/error.tsx'
 import Loading from '@/components/Lottie/Loading.tsx'
@@ -49,6 +49,25 @@ const steps = [
 
 const remarkPlugins = [gfm, remarkMath]
 const rehypePlugins = [rehypeKatex, rehypeSlug]
+
+const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+const safeDownloadName = (name: string) =>
+  name.replace(/[\\/:*?"<>|]/g, '_').trim() || 'note'
+
+async function saveMarkdownFile(content: string, name: string) {
+  const [{ save }, { writeTextFile }] = await Promise.all([
+    import('@tauri-apps/plugin-dialog'),
+    import('@tauri-apps/plugin-fs'),
+  ])
+  const selectedPath = await save({
+    defaultPath: `${name}.md`,
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  })
+  if (!selectedPath) return false
+  await writeTextFile(selectedPath, content)
+  return true
+}
 
 /**
  * 构建 ReactMarkdown components 对象，baseURL 用于修正图片路径。
@@ -403,16 +422,39 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
       URL.revokeObjectURL(url)
     },
   }
-  const handleDownload = () => {
+  const handleDownload = async () => {
+    const content = selectedContent.trim()
+    if (!content) {
+      toast.error('当前没有可导出的内容')
+      return
+    }
+
     const task = getCurrentTask()
-    const name = task?.audioMeta.title || 'note'
-    const blob = new Blob([selectedContent], { type: 'text/markdown;charset=utf-8' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `${name}.md`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
+    const name = safeDownloadName(task?.audioMeta.title || 'note')
+
+    try {
+      if (isTauriRuntime) {
+        if (await saveMarkdownFile(selectedContent, name)) {
+          toast.success('Markdown 已导出')
+        }
+        return
+      }
+
+      const blob = new Blob([selectedContent], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${name}.md`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      // Keep the object URL alive until the browser has started the download.
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+      toast.success('Markdown 已开始下载')
+    } catch (error) {
+      console.error('Failed to export Markdown', error)
+      toast.error('导出失败，请重试')
+    }
   }
 
   if (status === 'loading') {
