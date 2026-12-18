@@ -1,6 +1,8 @@
 import os
 import logging
+import tempfile
 from abc import ABC
+from contextlib import contextmanager
 from typing import Union, Optional, List
 
 import yt_dlp
@@ -9,11 +11,63 @@ from app.downloaders.base import Downloader, DownloadQuality, YDL_RETRY_OPTS
 from app.downloaders.youtube_subtitle import YouTubeSubtitleFetcher
 from app.models.notes_model import AudioDownloadResult
 from app.models.transcriber_model import TranscriptResult
+from app.services.cookie_manager import CookieConfigManager
 from app.services.proxy_config_manager import ProxyConfigManager
 from app.utils.path_helper import get_data_dir
 from app.utils.url_parser import extract_video_id
 
 logger = logging.getLogger(__name__)
+
+NETSCAPE_COOKIE_HEADER = "# Netscape HTTP Cookie File"
+
+
+def _netscape_cookie_text(raw_cookie: str) -> Optional[str]:
+    """Normalize a pasted cookie into yt-dlp's Netscape cookie format.
+
+    Users may paste either a Netscape cookies.txt export (the format shown by
+    "Get cookies.txt LOCALLY") or a one-line ``key=value; key=value`` string.
+    The former must be preserved line-for-line because it carries domain,
+    path and secure attributes; only the latter is converted here.
+    """
+    raw = (raw_cookie or "").strip()
+    if not raw:
+        return None
+
+    lines = [line for line in raw.splitlines() if line.strip()]
+    is_netscape = any(
+        line.startswith("# Netscape")
+        or line.startswith("#HttpOnly_")
+        or len(line.split("\t")) >= 7
+        for line in lines
+    )
+    if is_netscape:
+        body = lines
+    else:
+        body = []
+        for pair in raw.split(";"):
+            key, separator, value = pair.strip().partition("=")
+            if separator and key:
+                body.append(f".youtube.com\tTRUE\t/\tFALSE\t0\t{key}\t{value}")
+
+    if not body:
+        return None
+    if not body[0].startswith("# Netscape"):
+        body = [NETSCAPE_COOKIE_HEADER, *body]
+    return "\n".join(body) + "\n"
+
+
+def _write_youtube_cookie_file(raw_cookie: str) -> Optional[str]:
+    """Write the configured YouTube cookie to a temporary Netscape file."""
+    text = _netscape_cookie_text(raw_cookie)
+    if text is None:
+        return None
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".txt", delete=False, encoding="utf-8"
+    )
+    tmp.write(text)
+    tmp.close()
+    logger.info("已生成 YouTube Netscape Cookie 文件: %s", tmp.name)
+    return tmp.name
 
 
 def _apply_proxy(ydl_opts: dict) -> dict:
@@ -27,8 +81,21 @@ def _apply_proxy(ydl_opts: dict) -> dict:
 
 class YoutubeDownloader(Downloader, ABC):
     def __init__(self):
-
         super().__init__()
+        self._cookie_mgr = CookieConfigManager()
+
+    @contextmanager
+    def _cookie_file(self):
+        """Read the current cookie and remove its temporary file afterwards."""
+        path = _write_youtube_cookie_file(self._cookie_mgr.get("youtube"))
+        try:
+            yield path
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
 
     def download(
         self,
@@ -62,15 +129,18 @@ class YoutubeDownloader(Downloader, ABC):
             ydl_opts['ignore_no_formats_error'] = True
 
         _apply_proxy(ydl_opts)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=not skip_download)
-            video_id = info.get("id")
-            title = info.get("title")
-            duration = info.get("duration", 0)
-            cover_url = info.get("thumbnail")
-            # skip_download 时 yt-dlp 返回 ext=None，默认值不会生效，避免拼出 "xxx.None"
-            ext = info.get("ext") or "m4a"
-            audio_path = os.path.join(output_dir, f"{video_id}.{ext}")
+        with self._cookie_file() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(video_url, download=not skip_download)
+                video_id = info.get("id")
+                title = info.get("title")
+                duration = info.get("duration", 0)
+                cover_url = info.get("thumbnail")
+                # skip_download 时 yt-dlp 返回 ext=None，默认值不会生效，避免拼出 "xxx.None"
+                ext = info.get("ext") or "m4a"
+                audio_path = os.path.join(output_dir, f"{video_id}.{ext}")
 
         return AudioDownloadResult(
             file_path=audio_path,
@@ -110,10 +180,13 @@ class YoutubeDownloader(Downloader, ABC):
         }
 
         _apply_proxy(ydl_opts)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=True)
-            video_id = info.get("id")
-            video_path = os.path.join(output_dir, f"{video_id}.mp4")
+        with self._cookie_file() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(video_url, download=True)
+                video_id = info.get("id")
+                video_path = os.path.join(output_dir, f"{video_id}.mp4")
 
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"视频文件未找到: {video_path}")
