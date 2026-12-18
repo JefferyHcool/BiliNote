@@ -20,6 +20,7 @@ These tests pin the two guarantees of that path:
 import importlib.util
 import pathlib
 import sys
+import tempfile
 import types
 import unittest
 
@@ -75,6 +76,12 @@ def _load_youtube_downloader():
         _stub("app.downloaders.youtube_subtitle", YouTubeSubtitleFetcher=object)
         _stub("app.models.notes_model", AudioDownloadResult=_AudioDownloadResult)
         _stub("app.models.transcriber_model", TranscriptResult=object)
+        _stub(
+            "app.services.cookie_manager",
+            CookieConfigManager=type(
+                "CookieConfigManager", (), {"get": lambda self, platform: None}
+            ),
+        )
         _stub(
             "app.services.proxy_config_manager",
             ProxyConfigManager=type(
@@ -170,6 +177,117 @@ class YoutubeMetadataOnlyTest(unittest.TestCase):
         opts = _FakeYoutubeDL.captured_opts
         self.assertIn("bestaudio", opts.get("format", ""))
         self.assertNotIn("ignore_no_formats_error", opts)
+
+
+class _FakeCookieConfigManager:
+    cookie = None
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def get(self, platform):
+        return type(self).cookie
+
+
+class _CookieCapturingYoutubeDL:
+    captured_opts = None
+    cookie_text = None
+
+    def __init__(self, opts):
+        type(self).captured_opts = opts
+        self.opts = opts
+        cookiefile = opts.get("cookiefile")
+        type(self).cookie_text = (
+            pathlib.Path(cookiefile).read_text(encoding="utf-8")
+            if cookiefile
+            else None
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def extract_info(self, url, download=True):
+        if download:
+            output = self.opts["outtmpl"] % {"id": "vid", "ext": "mp4"}
+            pathlib.Path(output).write_bytes(b"")
+        return {
+            "id": "vid",
+            "title": "example",
+            "duration": 2231,
+            "thumbnail": "https://example.invalid/t.jpg",
+            "ext": "m4a",
+            "tags": [],
+        }
+
+
+class YoutubeCookieTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = _load_youtube_downloader()
+        cls.real_cookie_manager = cls.module.CookieConfigManager
+        cls.real_ydl = cls.module.yt_dlp.YoutubeDL
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.module.CookieConfigManager = cls.real_cookie_manager
+        cls.module.yt_dlp.YoutubeDL = cls.real_ydl
+
+    def setUp(self):
+        self.module.CookieConfigManager = _FakeCookieConfigManager
+        _FakeCookieConfigManager.cookie = None
+        self.module.yt_dlp.YoutubeDL = _CookieCapturingYoutubeDL
+        _CookieCapturingYoutubeDL.captured_opts = None
+        _CookieCapturingYoutubeDL.cookie_text = None
+
+    def tearDown(self):
+        self.module.yt_dlp.YoutubeDL = self.real_ydl
+
+    def test_key_value_cookie_is_converted_to_netscape(self):
+        text = self.module._netscape_cookie_text("SID=abc; HSID=def")
+        self.assertTrue(text.startswith("# Netscape HTTP Cookie File\n"))
+        self.assertIn(".youtube.com\tTRUE\t/\tFALSE\t0\tSID\tabc", text)
+        self.assertIn(".youtube.com\tTRUE\t/\tFALSE\t0\tHSID\tdef", text)
+
+    def test_netscape_cookie_is_preserved(self):
+        raw = (
+            "# Netscape HTTP Cookie File\n"
+            ".youtube.com\tTRUE\t/\tFALSE\t0\tSID\tabc\n"
+        )
+        self.assertEqual(self.module._netscape_cookie_text(raw), raw)
+
+    def test_download_reads_the_current_cookie_and_cleans_up(self):
+        _FakeCookieConfigManager.cookie = "SID=first"
+        downloader = self.module.YoutubeDownloader()
+
+        # The downloader is a startup singleton in constant.py; a cookie saved
+        # after construction must be used by the next download.
+        _FakeCookieConfigManager.cookie = "SID=second"
+        downloader.download(
+            "https://www.youtube.com/watch?v=CJ4ndXv3CkY",
+            output_dir="/tmp",
+            skip_download=True,
+        )
+        self.assertIn("\tSID\tsecond", _CookieCapturingYoutubeDL.cookie_text)
+        self.assertNotIn("\tSID\tfirst", _CookieCapturingYoutubeDL.cookie_text)
+        cookiefile = _CookieCapturingYoutubeDL.captured_opts.get("cookiefile")
+        self.assertTrue(cookiefile)
+        self.assertFalse(pathlib.Path(cookiefile).exists())
+
+    def test_download_video_also_refreshes_and_removes_the_cookie(self):
+        _FakeCookieConfigManager.cookie = "SID=video"
+        downloader = self.module.YoutubeDownloader()
+        with tempfile.TemporaryDirectory() as output_dir:
+            path = downloader.download_video(
+                "https://www.youtube.com/watch?v=CJ4ndXv3CkY", output_dir=output_dir
+            )
+            self.assertTrue(path.endswith("vid.mp4"))
+        self.assertIn("\tSID\tvideo", _CookieCapturingYoutubeDL.cookie_text)
+        cookiefile = _CookieCapturingYoutubeDL.captured_opts.get("cookiefile")
+        self.assertTrue(cookiefile)
+        self.assertFalse(pathlib.Path(cookiefile).exists())
 
 
 if __name__ == "__main__":

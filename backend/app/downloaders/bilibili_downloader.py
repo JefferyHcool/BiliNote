@@ -3,6 +3,7 @@ import json
 import logging
 import tempfile
 from abc import ABC
+from contextlib import contextmanager
 from typing import Union, Optional, List
 
 import yt_dlp
@@ -28,16 +29,14 @@ class BilibiliDownloader(Downloader, ABC):
     def __init__(self):
         super().__init__()
         self._cookie_mgr = CookieConfigManager()
-        self._cookie = self._cookie_mgr.get('bilibili')
-        self._cookiefile = self._write_netscape_cookie_file()
 
-    def _write_netscape_cookie_file(self) -> Optional[str]:
+    def _write_netscape_cookie_file(self, cookie: Optional[str] = None) -> Optional[str]:
         """将 Cookie 写入 Netscape 格式临时文件，返回文件路径（供 yt-dlp cookiefile 使用）"""
-        if not self._cookie:
+        if not cookie:
             logger.warning("B站 Cookie 未配置，下载可能失败")
             return None
         lines = ["# Netscape HTTP Cookie File\n"]
-        for pair in self._cookie.split("; "):
+        for pair in cookie.split("; "):
             if "=" in pair:
                 key, value = pair.split("=", 1)
                 lines.append(f".bilibili.com\tTRUE\t/\tFALSE\t0\t{key}\t{value}\n")
@@ -46,6 +45,19 @@ class BilibiliDownloader(Downloader, ABC):
         tmp.close()
         logger.info("已生成 B站 Netscape Cookie 文件: %s (条目: %d)", tmp.name, len(lines) - 1)
         return tmp.name
+
+    @contextmanager
+    def _cookie_file(self):
+        """Read the current cookie and remove its temporary file afterwards."""
+        path = self._write_netscape_cookie_file(self._cookie_mgr.get('bilibili'))
+        try:
+            yield path
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
 
     def download(
         self,
@@ -77,16 +89,16 @@ class BilibiliDownloader(Downloader, ABC):
             'noplaylist': True,
             'quiet': False,
         }
-        if self._cookiefile:
-            ydl_opts['cookiefile'] = self._cookiefile
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=True)
-            video_id = info.get("id")
-            title = info.get("title")
-            duration = info.get("duration", 0)
-            cover_url = info.get("thumbnail")
-            audio_path = os.path.join(output_dir, f"{video_id}.mp3")
+        with self._cookie_file() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(video_url, download=True)
+                video_id = info.get("id")
+                title = info.get("title")
+                duration = info.get("duration", 0)
+                cover_url = info.get("thumbnail")
+                audio_path = os.path.join(output_dir, f"{video_id}.mp3")
 
         return AudioDownloadResult(
             file_path=audio_path,
@@ -131,13 +143,13 @@ class BilibiliDownloader(Downloader, ABC):
             'quiet': False,
             'merge_output_format': 'mp4',  # 确保合并成 mp4
         }
-        if self._cookiefile:
-            ydl_opts['cookiefile'] = self._cookiefile
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=True)
-            video_id = info.get("id")
-            video_path = os.path.join(output_dir, f"{video_id}.mp4")
+        with self._cookie_file() as cookiefile:
+            if cookiefile:
+                ydl_opts['cookiefile'] = cookiefile
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(video_url, download=True)
+                video_id = info.get("id")
+                video_path = os.path.join(output_dir, f"{video_id}.mp4")
 
         if not os.path.exists(video_path):
             raise FileNotFoundError(f"视频文件未找到: {video_path}")
@@ -196,8 +208,9 @@ class BilibiliDownloader(Downloader, ABC):
         }
 
         # 通过 CookieConfigManager 注入 B站 Cookie（Netscape cookiefile）
-        if self._cookiefile:
-            ydl_opts['cookiefile'] = self._cookiefile
+        cookiefile = self._write_netscape_cookie_file(self._cookie_mgr.get('bilibili'))
+        if cookiefile:
+            ydl_opts['cookiefile'] = cookiefile
             ydl_opts['http_headers'] = {'Referer': 'https://www.bilibili.com'}
 
         try:
@@ -254,6 +267,12 @@ class BilibiliDownloader(Downloader, ABC):
         except Exception as e:
             logger.warning(f"获取B站字幕失败: {e}")
             return None
+        finally:
+            if cookiefile:
+                try:
+                    os.unlink(cookiefile)
+                except FileNotFoundError:
+                    pass
 
     def _parse_srt_content(self, srt_content: str, language: str) -> Optional[TranscriptResult]:
         """

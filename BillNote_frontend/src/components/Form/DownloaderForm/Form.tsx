@@ -10,7 +10,7 @@ import {
   FormControl,
   FormMessage,
 } from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
@@ -78,7 +78,16 @@ const DownloaderForm = () => {
               <FormItem className="flex flex-col gap-2">
                 <FormLabel>Cookie</FormLabel>
                 <FormControl>
-                  <Input {...field} placeholder="输入 Cookie" />
+                  <Textarea
+                    {...field}
+                    rows={8}
+                    placeholder={
+                      id === 'youtube'
+                        ? '粘贴 Netscape cookies.txt 内容，或 key=value; key=value 格式'
+                        : '输入 key=value; key=value 格式'
+                    }
+                    className="font-mono text-sm"
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
