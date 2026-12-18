@@ -38,7 +38,7 @@
 
 ## ✨ 项目简介
 
-BiliNote 是一个开源的 AI 视频笔记助手，支持通过哔哩哔哩、YouTube、抖音等视频链接，自动提取内容并生成结构清晰、重点明确的 Markdown 格式笔记。支持插入截图、原片跳转、AI 问答等功能。
+BiliNote 是一个开源的 AI 视频笔记助手，支持通过哔哩哔哩、YouTube、抖音等视频链接，自动提取内容并生成结构清晰、重点明确的 Markdown 格式笔记。支持插入截图、原片跳转、AI 问答等功能；也可以为视频导入本地字幕文件（srt / vtt / ass 等）代替语音转写。
 
 > 💡 **想直接用、不想本地部署？** —— [BiliNote Pro 在线版 www.bilinote.app](https://www.bilinote.app/) 已上线，云端托管、开箱即用，省去依赖安装 / 代理配置 / 模型下载的全部麻烦。
 
@@ -288,6 +288,10 @@ pnpm dev
 ```
 
 访问：`http://localhost:3015`
+
+> [!TIP]
+> Windows 用户可以直接双击仓库根目录的 `run.bat`：它会先检查 Node / Python 依赖，分别打开后端与前端窗口，等两个端口都就绪后再打开浏览器（端口读 `.env`，没配则用 8483 / 3015）。
+> 只做环境检查用 `run.bat check`；用 conda 虚拟环境时，把脚本里的 `PYTHON_CMD` 改成该环境 `python.exe` 的路径。
 
 ## ⚙️ 依赖说明
 

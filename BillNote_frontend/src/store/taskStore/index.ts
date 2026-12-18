@@ -53,19 +53,30 @@ export interface Task {
     quality: string
     model_name: string
     provider_id: string
+    /** 用户导入的本地字幕，重试时可以直接复用，不必再选一次文件 */
+    prefetched_transcript?: {
+      language?: string
+      full_text: string
+      segments: Segment[]
+      title?: string
+      filename?: string
+      duration?: number
+      has_timestamps?: boolean
+      format?: string
+    }
   }
 }
 
 interface TaskStore {
   tasks: Task[]
   currentTaskId: string | null
-  addPendingTask: (taskId: string, platform: string) => void
+  addPendingTask: (taskId: string, platform: string, formData?: any) => void
   updateTaskContent: (id: string, data: Partial<Omit<Task, 'id' | 'createdAt'>>) => void
   removeTask: (id: string) => void
   clearTasks: () => void
   setCurrentTask: (taskId: string | null) => void
   getCurrentTask: () => Task | null
-  retryTask: (id: string) => void
+  retryTask: (id: string, payload?: any) => void
 }
 
 export const useTaskStore = create<TaskStore>()(
