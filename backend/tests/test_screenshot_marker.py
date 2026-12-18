@@ -30,6 +30,17 @@ class TestScreenshotMarker(unittest.TestCase):
             ],
         )
 
+    def test_extract_accepts_italic_wrapped_format(self):
+        markdown = "A\n*Screenshot-[01:02]*\nB\n*Screenshot-03:04*"
+        matches = extract_screenshot_timestamps(markdown)
+        self.assertEqual(
+            matches,
+            [
+                ("*Screenshot-[01:02]*", 62),
+                ("*Screenshot-03:04*", 184),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
