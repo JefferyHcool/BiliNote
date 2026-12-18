@@ -14,6 +14,8 @@
         }
       ]
     },
-    "shell:allow-open"
+    "shell:allow-open",
+    "dialog:allow-save",
+    "fs:allow-write-text-file"
   ]
 }
