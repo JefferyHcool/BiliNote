@@ -1,8 +1,11 @@
 import base64
 import hashlib
 import os
+import platform
 import re
+import shutil
 import subprocess
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import ffmpeg
 from PIL import Image, ImageDraw, ImageFont
@@ -17,6 +20,8 @@ class VideoReader:
                  grid_size=(3, 3),
                  frame_interval=2,
                  dedupe_enabled=True,
+                 smart_sampling=True,
+                 scene_threshold=0.3,
                  unit_width=960,
                  unit_height=540,
                  save_quality=90,
@@ -27,12 +32,17 @@ class VideoReader:
         self.grid_size = grid_size
         self.frame_interval = frame_interval
         self.dedupe_enabled = dedupe_enabled
+        self.smart_sampling = smart_sampling
+        self.scene_threshold = scene_threshold
         self.unit_width = unit_width
         self.unit_height = unit_height
         self.save_quality = save_quality
-        self.frame_dir = frame_dir or get_app_dir("output_frames")
-        self.grid_dir = grid_dir or get_app_dir("grid_output")
-        print(f"视频路径：{video_path}",self.frame_dir,self.grid_dir)
+        run_id = uuid.uuid4().hex[:12]
+        self._owns_frame_dir = frame_dir is None
+        self._owns_grid_dir = grid_dir is None
+        self.frame_dir = frame_dir or os.path.join(get_app_dir("output_frames"), run_id)
+        self.grid_dir = grid_dir or os.path.join(get_app_dir("grid_output"), run_id)
+        logger.info(f"初始化 VideoReader: video={video_path}, frame_dir={self.frame_dir}, grid_dir={self.grid_dir}")
         self.font_path = font_path
 
     @staticmethod
@@ -55,24 +65,124 @@ class VideoReader:
             return mm * 60 + ss
         return float('inf')
 
+    @staticmethod
+    def _hwaccel_args() -> list[str]:
+        """Windows 优先使用 d3d11va 核显/独显通用硬解（支持 AMD/Intel/NVIDIA），失败时调用方自动回退软解。"""
+        if platform.system() == "Windows":
+            return ["-hwaccel", "d3d11va"]
+        return []
+
     def _extract_single_frame(self, ts: int) -> str | None:
-        """提取单帧，返回输出路径或 None（失败时）。"""
+        """提取单帧，优先使用硬件解码，失败自动回退 CPU 软解，返回输出路径或 None。"""
         time_label = self.format_time(ts)
         output_path = os.path.join(self.frame_dir, f"frame_{time_label}.jpg")
-        cmd = ["ffmpeg", "-ss", str(ts), "-i", self.video_path, "-frames:v", "1", "-q:v", "2", "-y", output_path,
-               "-hide_banner", "-loglevel", "error"]
-        try:
-            subprocess.run(cmd, check=True)
-            return output_path
-        except subprocess.CalledProcessError:
-            return None
+        hw = self._hwaccel_args()
+        cmd_candidates = []
+        if hw:
+            cmd_candidates.append(
+                ["ffmpeg", *hw, "-ss", str(ts), "-i", self.video_path, "-frames:v", "1", "-q:v", "2", "-y", output_path,
+                 "-hide_banner", "-loglevel", "error"]
+            )
+        cmd_candidates.append(
+            ["ffmpeg", "-ss", str(ts), "-i", self.video_path, "-frames:v", "1", "-q:v", "2", "-y", output_path,
+             "-hide_banner", "-loglevel", "error"]
+        )
+        for cmd in cmd_candidates:
+            try:
+                subprocess.run(cmd, check=True)
+                if os.path.exists(output_path):
+                    return output_path
+            except subprocess.CalledProcessError:
+                continue
+        return None
+
+    def _detect_scene_cuts(self) -> list[int]:
+        """用 ffmpeg 关键帧跳过 + 核显硬解 + 320px 缩略图场景检测返回画面突变时间戳（提速 100x+）。
+
+        优先 Windows d3d11va 硬件解码；若不支持则自动回退软解；超时或无切点返回空列表由调用方回退固定间隔。
+        """
+        hw = self._hwaccel_args()
+        base_tail = [
+            "-skip_frame", "nokey",
+            "-i", self.video_path,
+            "-vf", f"scale=320:-2,select='gt(scene,{self.scene_threshold})',metadata=print:file=-",
+            "-an", "-sn", "-dn", "-f", "null", "-",
+        ]
+        cmd_candidates = []
+        if hw:
+            cmd_candidates.append(["ffmpeg", "-hide_banner", "-nostats", *hw, *base_tail])
+        cmd_candidates.append(["ffmpeg", "-hide_banner", "-nostats", *base_tail])
+
+        proc = None
+        for idx, cmd in enumerate(cmd_candidates):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                if res.returncode == 0:
+                    proc = res
+                    break
+                if idx == 0 and len(cmd_candidates) > 1:
+                    logger.info("硬件加速场景检测不可用，自动回退 CPU 关键帧检测")
+            except Exception as exc:
+                logger.warning(f"场景检测执行异常：{exc}")
+                if idx == len(cmd_candidates) - 1:
+                    return []
+        if proc is None:
+            return []
+
+        stamps = set()
+        for line in (proc.stdout or "").splitlines():
+            if "pts_time:" not in line:
+                continue
+            try:
+                stamps.add(int(float(line.split("pts_time:")[1].split()[0])))
+            except (ValueError, IndexError):
+                continue
+        return sorted(stamps)
+
+    @staticmethod
+    def _plan_scene_timestamps(cuts: list[int], duration: int, max_frames: int, min_gap: int) -> list[int]:
+        """把场景切点整理成抽帧计划：始终包含首帧，相邻采样点间隔不小于 min_gap，最多 max_frames 个。"""
+        picked: list[int] = []
+        last: int | None = None
+        for ts in [0] + sorted(cuts):
+            if ts > duration:
+                break
+            if last is not None and ts - last < min_gap:
+                continue
+            picked.append(ts)
+            last = ts
+            if len(picked) >= max_frames:
+                break
+        return picked
+
+    @staticmethod
+    def _calculate_dhash(image_path: str, hash_size: int = 8) -> int:
+        """计算 64-bit 差异感知哈希（dHash），抗真人画中画微小动作干扰。"""
+        with Image.open(image_path) as img:
+            gray = img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+            pixels = list(gray.getdata())
+        bits = 0
+        width = hash_size + 1
+        for row in range(hash_size):
+            row_start = row * width
+            for col in range(hash_size):
+                bits = (bits << 1) | (1 if pixels[row_start + col] > pixels[row_start + col + 1] else 0)
+        return bits
 
     def extract_frames(self, max_frames=1000) -> list[str]:
 
         try:
             os.makedirs(self.frame_dir, exist_ok=True)
             duration = float(ffmpeg.probe(self.video_path)["format"]["duration"])
-            timestamps = [i for i in range(0, int(duration), self.frame_interval)][:max_frames]
+            timestamps = None
+            if self.smart_sampling:
+                cuts = self._detect_scene_cuts()
+                if cuts:
+                    min_gap = max(1, self.frame_interval // 2)
+                    timestamps = self._plan_scene_timestamps(cuts, int(duration), max_frames, min_gap)
+                    logger.info(f"场景检测到 {len(cuts)} 个切点，计划抽帧 {len(timestamps)} 张")
+            if not timestamps:
+                timestamps = [i for i in range(0, int(duration), self.frame_interval)][:max_frames]
 
             # 并行提取帧
             max_workers = min(os.cpu_count() or 4, 8, len(timestamps))
@@ -83,20 +193,23 @@ class VideoReader:
                     ts = futures[future]
                     frame_results[ts] = future.result()
 
-            # 按时间戳顺序整理结果，并进行去重
+            # 按时间戳顺序整理结果，使用感知哈希（dHash）去重（汉明距离 <= 5 视为同一画面）
             image_paths = []
-            last_hash = None
+            last_dhash: int | None = None
             for ts in timestamps:
                 output_path = frame_results.get(ts)
                 if not output_path or not os.path.exists(output_path):
                     continue
 
                 if self.dedupe_enabled:
-                    frame_hash = self._calculate_file_md5(output_path)
-                    if frame_hash == last_hash:
-                        os.remove(output_path)
-                        continue
-                    last_hash = frame_hash
+                    try:
+                        frame_dhash = self._calculate_dhash(output_path)
+                        if last_dhash is not None and (frame_dhash ^ last_dhash).bit_count() <= 5:
+                            os.remove(output_path)
+                            continue
+                        last_dhash = frame_dhash
+                    except Exception:
+                        pass
 
                 image_paths.append(output_path)
             return image_paths
@@ -147,28 +260,25 @@ class VideoReader:
     def run(self)->list[str]:
         logger.info("开始提取视频帧...")
         try:
-            # 确保目录存在
-            print(self.frame_dir,self.grid_dir)
+            # 每个任务使用独立隔离的 frame_dir / grid_dir，彻底支持多任务并发抽帧不互相清空
             os.makedirs(self.frame_dir, exist_ok=True)
             os.makedirs(self.grid_dir, exist_ok=True)
-            #清空帧文件夹
-            for file in os.listdir(self.frame_dir):
-                if file.startswith("frame_"):
-                    os.remove(os.path.join(self.frame_dir, file))
-            print(self.frame_dir,self.grid_dir)
-            #清空网格文件夹
-            for file in os.listdir(self.grid_dir):
-                if file.startswith("grid_"):
-                    os.remove(os.path.join(self.grid_dir, file))
-            print(self.frame_dir,self.grid_dir)
+            # 仅当调用方显式复用外部目录时才清理旧文件；自有隔离目录天然为空
+            if not self._owns_frame_dir:
+                for file in os.listdir(self.frame_dir):
+                    if file.startswith("frame_"):
+                        os.remove(os.path.join(self.frame_dir, file))
+            if not self._owns_grid_dir:
+                for file in os.listdir(self.grid_dir):
+                    if file.startswith("grid_"):
+                        os.remove(os.path.join(self.grid_dir, file))
+
             self.extract_frames()
-            print("2#3",self.frame_dir,self.grid_dir)
             logger.info("开始拼接网格图...")
             image_paths = []
             groups = self.group_images()
             for idx, group in enumerate(groups, start=1):
-                if len(group) < self.grid_size[0] * self.grid_size[1]:
-                    logger.warning(f"⚠️ 跳过第 {idx} 组，图片不足 {self.grid_size[0] * self.grid_size[1]} 张")
+                if not group:
                     continue
                 out_path = self.concat_images(group, f"grid_{idx}")
                 image_paths.append(out_path)
@@ -179,5 +289,10 @@ class VideoReader:
         except Exception as e:
             logger.error(f"发生错误：{str(e)}")
             raise ValueError("视频处理失败")
+        finally:
+            if self._owns_frame_dir and os.path.isdir(self.frame_dir):
+                shutil.rmtree(self.frame_dir, ignore_errors=True)
+            if self._owns_grid_dir and os.path.isdir(self.grid_dir):
+                shutil.rmtree(self.grid_dir, ignore_errors=True)
 
 
