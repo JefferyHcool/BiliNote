@@ -44,10 +44,6 @@ def _decode(raw: bytes) -> str:
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="replace")
 
-    # 顺序说明：gb18030 覆盖面极广（GBK 是其子集），big5/shift_jis 确实基本轮不到。
-    # 但不能把它们提前——实测简体 GBK 字节用 big5 解码会"成功"却变成生僻字乱码
-    # （静默错误），比解码失败更糟。要真正区分需 charset-normalizer 一类语言模型
-    # 检测；此处优先保证最常见的 UTF-8 / GBK 中文不出错。
     for encoding in ("utf-8", "gb18030", "big5", "shift_jis", "latin-1"):
         try:
             return raw.decode(encoding)
