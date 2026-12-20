@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useMemo, memo, FC } from 'react'
+import { useState, useEffect, useMemo, memo, FC } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Button } from '@/components/ui/button.tsx'
-import { Copy, Download, ArrowRight, Play, ExternalLink } from 'lucide-react'
+import { Copy, ArrowRight, Play, ExternalLink } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Error from '@/components/Lottie/error.tsx'
 import Loading from '@/components/Lottie/Loading.tsx'
@@ -15,6 +15,7 @@ import gfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import rehypeSlug from 'rehype-slug'
+import type { PluggableList } from 'unified'
 import 'katex/dist/katex.min.css'
 import 'github-markdown-css/github-markdown-light.css'
 import { ScrollArea } from '@/components/ui/scroll-area.tsx'
@@ -26,16 +27,15 @@ import MarkmapEditor from '@/pages/HomePage/components/MarkmapComponent.tsx'
 import ChatPanel from '@/pages/HomePage/components/ChatPanel.tsx'
 import VideoBanner from '@/pages/HomePage/components/VideoBanner.tsx'
 
-interface VersionNote {
-  ver_id: string
-  content: string
-  style: string
-  model_name: string
-  created_at?: string
-}
-
+/**
+ * 只接受 status。
+ *
+ * 历史接口还要求传 content，但组件内部完全不用它 —— 正文与版本都是从
+ * useTaskStore 实时读的。强制调用方传一个用不到的值只会让两边状态不同步：
+ * 调用方算出的 content 是渲染时的快照，store 更新后组件自己会重读，
+ * 而外部 content 还停在旧值。
+ */
 interface MarkdownViewerProps {
-  content: string | VersionNote[]
   status: 'idle' | 'loading' | 'success' | 'failed'
 }
 
@@ -47,8 +47,20 @@ const steps = [
   { label: '保存完成', key: 'SUCCESS' },
 ]
 
-const remarkPlugins = [gfm, remarkMath]
-const rehypePlugins = [rehypeKatex, rehypeSlug]
+/**
+ * 插件数组的类型断言。
+ *
+ * 根因：node_modules 里存在 5 份 unified 副本 —— react-markdown、remark-gfm、
+ * remark-math、rehype-slug 各自携带一份，根目录还有一份。插件导出的
+ * `Transformer<Root, Root>` 来自不同实例，与 react-markdown 期望的
+ * `Pluggable<any[]>` 结构上相同但名义上无关，TS 判为不可赋值（TS2322）。
+ *
+ * 这是依赖树问题，不是用法错误：这些插件在运行时共享同一套 processor 协议，
+ * 实际工作正常。要根治需要统一 unified 版本（npm overrides），属于独立改动。
+ * 这里做最小局部断言，作用域仅限这两个数组。
+ */
+const remarkPlugins = [gfm, remarkMath] as PluggableList
+const rehypePlugins = [rehypeKatex, rehypeSlug] as PluggableList
 
 /**
  * 构建 ReactMarkdown components 对象，baseURL 用于修正图片路径。
@@ -125,7 +137,7 @@ function createMarkdownComponents(baseURL: string) {
           const id = decodeURIComponent(href.slice(1))
 
           // 1. 优先精确匹配 id
-          let target = document.getElementById(id)
+          let target: HTMLElement | null = document.getElementById(id)
 
           // 2. 精确失败时按 heading 文本模糊匹配
           // LLM 生成的目录锚点可能和 heading 实际文本不完全一致
@@ -134,7 +146,9 @@ function createMarkdownComponents(baseURL: string) {
             const normalize = (s: string) =>
               s.replace(/[-：:\s*\[\]]/g, '').toLowerCase()
             const search = normalize(id)
-            const headings = document.querySelectorAll('h1, h2, h3, h4, h5, h6')
+            // querySelectorAll 给的是 Element（没有 scrollIntoView 等 HTMLElement 成员），
+            // 这里按 heading 查，实际拿到的必然是 HTMLElement，显式标注收窄
+            const headings = document.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')
             for (const h of headings) {
               const text = h.textContent || ''
               if (normalize(text).includes(search) || search.includes(normalize(text))) {
@@ -314,7 +328,6 @@ function createMarkdownComponents(baseURL: string) {
 }
 
 const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
-  const [copied, setCopied] = useState(false)
   const [currentVerId, setCurrentVerId] = useState<string>('')
   const [selectedContent, setSelectedContent] = useState<string>('')
   const [modelName, setModelName] = useState<string>('')
@@ -330,7 +343,6 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
   const [showTranscribe, setShowTranscribe] = useState(false)
   const [showChat, setShowChat] = useState<false | 'half' | 'full'>(false)
   const [viewMode, setViewMode] = useState<'map' | 'preview'>('preview')
-  const svgRef = useRef<SVGSVGElement>(null)
 
   // 缓存 ReactMarkdown components，仅在 baseURL 变化时重建
   const markdownComponents = useMemo(() => createMarkdownComponents(baseURL), [baseURL])
@@ -339,15 +351,20 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
   useEffect(() => {
     if (!currentTask) return
 
-    if (!isMultiVersion) {
+    // markdown 是 string | VersionNote[] 联合类型，必须先收窄。
+    // 历史实现直接 currentTask.markdown.find(...) / setSelectedContent(currentTask.markdown)，
+    // 单版本（string）时 find 不存在 → 运行时报错；赋值给 string state 也类型不符。
+    const versions = Array.isArray(currentTask.markdown) ? currentTask.markdown : null
+
+    if (!versions) {
       setCurrentVerId('') // 清空旧版本 ID
       setModelName(currentTask.formData.model_name)
-      setStyle(currentTask.formData.style)
+      setStyle(currentTask.formData.style || '')
       setCreateTime(currentTask.createdAt)
-      setSelectedContent(currentTask?.markdown)
+      setSelectedContent(currentTask.markdown as string)
     } else {
-      const latestVersion = [...currentTask.markdown].sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      const latestVersion = [...versions].sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
       )[0]
 
       if (latestVersion) {
@@ -358,7 +375,8 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
   useEffect(() => {
     if (!currentTask || !isMultiVersion) return
 
-    const currentVer = currentTask.markdown.find(v => v.ver_id === currentVerId)
+    const versions = Array.isArray(currentTask.markdown) ? currentTask.markdown : []
+    const currentVer = versions.find(v => v.ver_id === currentVerId)
     if (currentVer) {
       setModelName(currentVer.model_name)
       setStyle(currentVer.style)
@@ -369,39 +387,10 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(selectedContent)
-      setCopied(true)
       toast.success('已复制到剪贴板')
-      setTimeout(() => setCopied(false), 2000)
     } catch (e) {
       toast.error('复制失败')
     }
-  }
-  const alertButton = {
-    id: 'alert',
-    title: '测试警告',
-    content: '⚠️',
-    onClick: () => alert('你点击了自定义按钮！'),
-  }
-  const exportButton = {
-    id: 'export',
-    title: '导出思维导图',
-    content: '⤓',
-    onClick: () => {
-      const svgEl = svgRef.current
-      if (!svgEl) return
-      // 同上面的序列化逻辑
-      const serializer = new XMLSerializer()
-      const source = serializer.serializeToString(svgEl)
-      const blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>', source], {
-        type: 'image/svg+xml;charset=utf-8',
-      })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'mindmap.svg'
-      a.click()
-      URL.revokeObjectURL(url)
-    },
   }
   const handleDownload = () => {
     const task = getCurrentTask()
@@ -448,7 +437,7 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
           <p className="text-lg font-bold text-red-500">笔记生成失败</p>
           <p className="mt-2 mb-2 text-xs text-red-400">请检查后台或稍后再试</p>
 
-          <Button onClick={() => retryTask(currentTask.id)} size="lg">
+          <Button onClick={() => currentTask && retryTask(currentTask.id)} size="lg">
             重试
           </Button>
         </div>
@@ -459,7 +448,7 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden">
       <MarkdownHeader
-        currentTask={currentTask}
+        currentTask={currentTask ?? undefined}
         isMultiVersion={isMultiVersion}
         currentVerId={currentVerId}
         setCurrentVerId={setCurrentVerId}
@@ -507,8 +496,8 @@ const MarkdownViewer: FC<MarkdownViewerProps> = memo(({ status }) => {
                 </div>
                 <div className={'markdown-body w-full px-2'}>
                   <ReactMarkdown
-                    remarkPlugins={remarkPlugins}
-                    rehypePlugins={rehypePlugins}
+                    remarkPlugins={remarkPlugins as any}
+                    rehypePlugins={rehypePlugins as any}
                     components={markdownComponents}
                   >
                     {selectedContent.replace(/^>\s*来源链接：[^\n]*\n*/m, '')}

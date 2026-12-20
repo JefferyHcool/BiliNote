@@ -16,6 +16,11 @@ interface VersionNote {
 
 interface NoteHeaderProps {
   currentTask?: {
+    /**
+     * 老数据是纯 string（单版本笔记），新数据是版本数组。
+     * 渲染前必须用 Array.isArray 收窄 —— 直接调 .findIndex/.map 会在
+     * string 上取到不存在的属性，运行时就是白屏。
+     */
     markdown: VersionNote[] | string
   }
   isMultiVersion: boolean
@@ -23,11 +28,17 @@ interface NoteHeaderProps {
   setCurrentVerId: (id: string) => void
   modelName: string
   style: string
-  noteStyles: { value: string; label: string }[]
+  /** constant/note.ts 里是 `as const`，必须声明成 readonly 数组 */
+  noteStyles: readonly { value: string; label: string }[]
   onCopy: () => void
   onDownload: () => void
   createAt?: string | Date
+  /** 原文参照面板是否展开（组件内一直在读，但接口历史没声明） */
+  showTranscribe: boolean
   setShowTranscribe: (show: boolean) => void
+  /** 预览 / 思维导图切换（组件内一直在读，但接口历史没声明） */
+  viewMode: 'preview' | 'map'
+  setViewMode: (mode: 'preview' | 'map') => void
   showChat?: false | 'half' | 'full'
   setShowChat?: (mode: false | 'half' | 'full') => void
 }
@@ -67,8 +78,9 @@ export function MarkdownHeader({
 
   const styleName = noteStyles.find(v => v.value === style)?.label || style
 
-  const reversedMarkdown: VersionNote[] = Array.isArray(currentTask?.markdown)
-    ? [...currentTask!.markdown].reverse()
+  /** 收窄成数组：老数据是 string 时按「无版本」处理，避免在 string 上调数组方法 */
+  const versions: VersionNote[] = Array.isArray(currentTask?.markdown)
+    ? currentTask.markdown
     : []
 
   const formatDate = (date: string | Date | undefined) => {
@@ -95,14 +107,14 @@ export function MarkdownHeader({
             <SelectTrigger className="h-8 w-[160px] text-sm">
               <div className="flex items-center">
                 {(() => {
-                  const idx = currentTask?.markdown.findIndex(v => v.ver_id === currentVerId)
+                  const idx = versions.findIndex(v => v.ver_id === currentVerId)
                   return idx !== -1 ? `版本（${currentVerId.slice(-6)}）` : ''
                 })()}
               </div>
             </SelectTrigger>
 
             <SelectContent>
-              {(currentTask?.markdown || []).map((v, idx) => {
+              {versions.map(v => {
                 const shortId = v.ver_id.slice(-6)
                 return (
                   <SelectItem key={v.ver_id} value={v.ver_id}>

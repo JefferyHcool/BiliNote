@@ -5,7 +5,8 @@ import {
   addModel,
   fetchEnableModels,
   fetchEnableModelById,
-  deleteModelById
+  deleteModelById,
+  type EnabledModel,
 } from '@/services/model'
 
 interface IModel {
@@ -17,21 +18,22 @@ interface IModel {
   root: string
 }
 
-interface IModelListItem {
-  id: string
-  provider_id: string
-  model_name: string
-  created_at?: string
-}
+/**
+ * 已启用模型条目统一用 services/model 的 EnabledModel。
+ *
+ * 历史声明里 id 是 string，但后端 /model_list 返回的是自增主键 number ——
+ * 于是 deleteModel(modelId: number) 里 `model.id !== modelId.toString()` 这种
+ * 比较永远为真，删除后本地列表根本不更新。
+ */
 
 interface ModelStore {
   models: IModel[]
-  modelList: IModelListItem[]
+  modelList: EnabledModel[]
   loading: boolean
   selectedModel: string
 
   loadModels: (providerId: string) => Promise<void>
-  loadModelsById: (providerId: string) => Promise<IModelListItem[]>
+  loadModelsById: (providerId: string) => Promise<EnabledModel[]>
   loadEnabledModels: () => Promise<void>
   addNewModel: (providerId: string, modelId: string) => Promise<void>
   deleteModel: (modelId: number) => Promise<void>
@@ -136,7 +138,6 @@ export const useModelStore = create<ModelStore>()(
         console.error('删除模型失败', error)
       }
     },
-
     //  切换选中模型
     setSelectedModel: (modelId: string) => set({ selectedModel: modelId }),
 

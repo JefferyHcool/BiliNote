@@ -1,10 +1,7 @@
 import { useTaskStore } from '@/store/taskStore'
-import { ScrollArea } from '@/components/ui/scroll-area.tsx'
-import { Badge } from '@/components/ui/badge.tsx'
 import { cn } from '@/lib/utils.ts'
 import { Trash } from 'lucide-react'
 import { Button } from '@/components/ui/button.tsx'
-import PinyinMatch from 'pinyin-match'
 import Fuse from 'fuse.js'
 
 import {
@@ -26,6 +23,10 @@ const NoteHistory: FC<NoteHistoryProps> = ({ onSelect, selectedId }) => {
   const removeTask = useTaskStore(state => state.removeTask)
   // 确保baseURL没有尾部斜杠
   const baseURL = (String(import.meta.env.VITE_API_BASE_URL || 'api')).replace(/\/$/, '')
+  // 输入框绑 rawSearch（立即响应），过滤用 search（防抖后）。
+  // 历史实现里输入框直接写 search，而防抖 effect 读的是 rawSearch ——
+  // rawSearch 永远是 ''，effect 每次都 early return，300ms 防抖完全没生效，
+  // 每次按键都立即触发一次 Fuse 全文搜索。
   const [rawSearch, setRawSearch] = useState('')
   const [search, setSearch] = useState('')
   const fuse = useMemo(() => new Fuse(tasks, {
@@ -34,7 +35,7 @@ const NoteHistory: FC<NoteHistoryProps> = ({ onSelect, selectedId }) => {
   }), [tasks])
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (rawSearch === '') return
+      // 清空输入也要同步清空过滤结果，否则删掉关键字后列表不会恢复
       setSearch(rawSearch)
     }, 300) // 300ms 防抖
 
@@ -51,8 +52,8 @@ const NoteHistory: FC<NoteHistoryProps> = ({ onSelect, selectedId }) => {
                 type="text"
                 placeholder="搜索笔记标题..."
                 className="w-full rounded border border-neutral-300 px-3 py-1 text-sm outline-none focus:border-primary"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
+                value={rawSearch}
+                onChange={e => setRawSearch(e.target.value)}
             />
           </div>
           <div className="rounded-md border border-neutral-200 bg-neutral-50 py-6 text-center">
@@ -71,8 +72,8 @@ const NoteHistory: FC<NoteHistoryProps> = ({ onSelect, selectedId }) => {
             type="text"
             placeholder="搜索笔记标题..."
             className="w-full rounded border border-neutral-300 px-3 py-1 text-sm outline-none focus:border-primary"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
+            value={rawSearch}
+            onChange={e => setRawSearch(e.target.value)}
         />
       </div>
       <div className="flex flex-col gap-2 overflow-hidden">
@@ -151,10 +152,19 @@ const NoteHistory: FC<NoteHistoryProps> = ({ onSelect, selectedId }) => {
                     <TooltipTrigger asChild>
                       <Button
                         type="button"
-                        size="small"
+                        size="sm"
                         variant="ghost"
                         onClick={e => {
                           e.stopPropagation()
+                          // 后端 delete_task 现在会真删笔记正文、转写、音频缓存与向量索引，
+                          // 且不可恢复 —— 之前它是空实现（返回「删除成功」但什么都没删），
+                          // 所以一直没有二次确认。现在必须挡住误点。
+                          if (
+                            !window.confirm(
+                              '确定删除这条笔记吗？\n\n笔记正文、转写记录与向量索引都会被彻底删除，无法恢复。',
+                            )
+                          )
+                            return
                           removeTask(task.id)
                         }}
                         className="shrink-0"
