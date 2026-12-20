@@ -289,6 +289,10 @@ pnpm dev
 
 访问：`http://localhost:3015`
 
+> [!TIP]
+> Windows 用户可以直接双击仓库根目录的 `run.bat`：它会先检查 Node / Python 依赖，分别打开后端与前端窗口，等两个端口都就绪后再打开浏览器（端口读 `.env`，没配则用 8483 / 3015）。
+> 只做环境检查用 `run.bat check`；用 conda 虚拟环境时，把脚本里的 `PYTHON_CMD` 改成该环境 `python.exe` 的路径。
+
 ## ⚙️ 依赖说明
 
 ### 🎬 FFmpeg
