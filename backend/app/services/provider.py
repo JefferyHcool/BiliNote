@@ -1,5 +1,6 @@
+import uuid as _uuid
+
 from fastapi.encoders import jsonable_encoder
-from kombu import uuid
 
 from app.db.models.providers import Provider
 from app.db.provider_dao import (
@@ -12,6 +13,10 @@ from app.db.provider_dao import (
 )
 from app.gpt.gpt_factory import GPTFactory
 from app.models.model_config import ModelConfig
+from app.utils.logger import get_logger
+from app.utils.security import UnsafeUrlError, assert_http_url
+
+logger = get_logger(__name__)
 
 
 class ProviderService:
@@ -78,12 +83,25 @@ class ProviderService:
             existing = get_provider_by_name(name)
             if existing is not None:
                 raise ValueError(f'供应商名称已存在: {name}')
-            id = uuid().lower()
+            # base_url 会由后端发起真实请求（connect_test / models.list），
+            # 必须校验协议并挡住云元数据地址，避免被当成 SSRF 跳板
+            base_url = ProviderService.validate_base_url(base_url)
+            id = str(_uuid.uuid4()).lower()
             logo = 'custom'
             return insert_provider(id, name, api_key, base_url, logo, type_, enabled)
         except Exception as  e:
-            print('创建模式失败',e)
+            logger.error('创建供应商失败: %s', e)
             raise
+
+    @staticmethod
+    def validate_base_url(base_url: str) -> str:
+        """校验供应商 API 地址：http(s)、无凭据、非元数据地址。允许私网（本地 Ollama）。"""
+        value = str(base_url or "").strip().rstrip("/")
+        try:
+            return assert_http_url(value, allow_private=True)
+        except UnsafeUrlError as e:
+            raise ValueError(f"API 地址不合法：{e}") from e
+
     @staticmethod
     def provider_to_dict(p: Provider):
         return {
@@ -106,8 +124,8 @@ class ProviderService:
     @staticmethod
     def get_all_providers_safe():
         rows = get_all_providers()
-
-        return [ProviderService.serialize_provider(row) for row in rows] if (rows) else []
+        # 注意：这里必须用 *_safe 序列化，否则会把明文 api_key 直接回给前端
+        return [ProviderService.serialize_provider_safe(row) for row in rows] if rows else []
     @staticmethod
     def get_provider_by_name(name: str):
         row = get_provider_by_name(name)
@@ -127,23 +145,34 @@ class ProviderService:
     @staticmethod
     def update_provider(id: str, data: dict)->str | None:
         try:
-        # 过滤掉空值
+            # 过滤掉空值
             filtered_data = {k: v for k, v in data.items() if v is not None and k != 'id'}
             # 防御掩码污染：前端展示时 api_key 被 mask_key() 处理过（如 a92f****...2d3a），
             # 如果用户未重新输入直接保存，带星号的值不应覆盖原 key。
             if 'api_key' in filtered_data and '*' in str(filtered_data.get('api_key', '')):
                 filtered_data.pop('api_key')
-            print('更新模型供应商',filtered_data)
+            if 'base_url' in filtered_data:
+                filtered_data['base_url'] = ProviderService.validate_base_url(filtered_data['base_url'])
+            # 只记录字段名，绝不把 api_key 打进日志
+            logger.info(
+                "更新供应商 id=%s 字段=%s", id,
+                [k for k in filtered_data if k != 'api_key'] + (["api_key"] if 'api_key' in filtered_data else []),
+            )
             update_provider(id, **filtered_data)
             # 获取更新后的供应商信息
             updated_provider = get_provider_by_id(id)
+            if updated_provider is None:
+                return None
             return {
                 'id': id,
                 'enabled': updated_provider.enabled,
             }
 
+        except ValueError as e:
+            logger.warning('更新供应商参数非法: %s', e)
+            raise
         except Exception as e:
-            print('更新模型供应商失败：',e)
+            logger.error('更新模型供应商失败：%s', e)
             return None
 
     @staticmethod

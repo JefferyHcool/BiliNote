@@ -113,6 +113,8 @@ export const NOTE_FORMATS: Array<{ value: NoteFormat, label: string }> = [
 
 export interface Settings {
   backendUrl: string
+  // 可选访问令牌：后端配置 BACKEND_TOKEN 时，请求需带 X-Bili-Token 头
+  backendToken: string
   providerId: string
   modelName: string
   quality: Quality

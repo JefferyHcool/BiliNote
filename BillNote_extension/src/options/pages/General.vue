@@ -100,6 +100,19 @@ onMounted(async () => {
     </section>
 
     <section class="section-card">
+      <h2 class="font-semibold">访问令牌（可选）</h2>
+      <input
+        v-model="settings.backendToken"
+        class="input w-full"
+        type="password"
+        placeholder="后端配置了 BACKEND_TOKEN 时填写"
+      >
+      <p class="text-xs text-gray-500">
+        留空表示不鉴权。后端只在 127.0.0.1 监听时可以不填；对外暴露建议配置令牌。
+      </p>
+    </section>
+
+    <section class="section-card">
       <h2 class="font-semibold">默认供应商与模型</h2>
       <label class="flex flex-col gap-1 text-sm">
         <span class="text-gray-600">供应商</span>

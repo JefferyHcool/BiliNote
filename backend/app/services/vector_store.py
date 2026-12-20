@@ -7,6 +7,7 @@ import chromadb
 from chromadb.config import Settings
 
 from app.utils.logger import get_logger
+from app.utils.security import is_safe_task_id, safe_path
 
 logger = get_logger(__name__)
 
@@ -102,7 +103,12 @@ def _build_meta_chunk(audio_meta: dict) -> list[dict]:
 
 
 class VectorStoreManager:
-    """基于 ChromaDB 的笔记向量存储管理器。"""
+    """基于 ChromaDB 的笔记向量存储管理器。
+
+    chromadb.PersistentClient 会为同一 path 复用内部缓存，但每次调用仍要走一遍
+    参数校验/文件探测；更重要的是它持有的连接与线程不该在每次 HTTP 请求里重建。
+    因此进程内用 `get_vector_store()` 取单例。
+    """
 
     def __init__(self):
         os.makedirs(VECTOR_DB_DIR, exist_ok=True)
@@ -113,11 +119,17 @@ class VectorStoreManager:
 
     def _collection_name(self, task_id: str) -> str:
         """ChromaDB collection 名称：直接使用 task_id（UUID 格式合法）。"""
+        if not is_safe_task_id(task_id):
+            raise ValueError("非法的 task_id（必须是 UUID）")
         return task_id
 
     def index_task(self, task_id: str) -> None:
         """读取笔记结果并建立向量索引。"""
-        result_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}.json")
+        try:
+            result_path = str(safe_path(NOTE_OUTPUT_DIR, f"{self._collection_name(task_id)}.json"))
+        except ValueError as e:
+            logger.warning("跳过索引：%s", e)
+            return
         if not os.path.exists(result_path):
             logger.warning(f"笔记文件不存在，跳过索引: {result_path}")
             return
@@ -157,7 +169,15 @@ class VectorStoreManager:
         metadatas = [c["metadata"] for c in all_chunks]
         ids = [f"{task_id}_{i}" for i in range(len(all_chunks))]
 
-        collection.add(documents=documents, metadatas=metadatas, ids=ids)
+        # 分批写入：单次 add 的 payload 过大会把 embedding 批处理撑爆
+        batch = 256
+        for start in range(0, len(documents), batch):
+            end = start + batch
+            collection.add(
+                documents=documents[start:end],
+                metadatas=metadatas[start:end],
+                ids=ids[start:end],
+            )
         logger.info(f"向量索引完成: task_id={task_id}, chunks={len(all_chunks)}")
 
     def _parse_results(self, results: dict) -> list[dict]:
@@ -178,11 +198,11 @@ class VectorStoreManager:
         按固定配额从各来源检索：meta 1 条、markdown 2 条、transcript 3 条，
         确保三种来源都被召回。
         """
-        col_name = self._collection_name(task_id)
         try:
+            col_name = self._collection_name(task_id)
             collection = self._client.get_collection(col_name)
         except Exception:
-            logger.warning(f"Collection 不存在: {col_name}")
+            logger.warning("Collection 不存在或 task_id 非法: %s", task_id)
             return []
 
         all_chunks = []
@@ -205,8 +225,8 @@ class VectorStoreManager:
 
     def delete_index(self, task_id: str) -> None:
         """删除指定任务的向量索引。"""
-        col_name = self._collection_name(task_id)
         try:
+            col_name = self._collection_name(task_id)
             self._client.delete_collection(col_name)
             logger.info(f"已删除向量索引: {task_id}")
         except Exception:
@@ -214,8 +234,8 @@ class VectorStoreManager:
 
     def is_indexed(self, task_id: str) -> bool:
         """检查指定任务是否已建立完整索引（含 meta 信息）。"""
-        col_name = self._collection_name(task_id)
         try:
+            col_name = self._collection_name(task_id)
             col = self._client.get_collection(col_name)
             if col.count() == 0:
                 return False
@@ -224,3 +244,14 @@ class VectorStoreManager:
             return len(meta["ids"]) > 0
         except Exception:
             return False
+
+
+_store: Optional[VectorStoreManager] = None
+
+
+def get_vector_store() -> VectorStoreManager:
+    """进程级单例：避免每个请求都重建 ChromaDB 客户端。"""
+    global _store
+    if _store is None:
+        _store = VectorStoreManager()
+    return _store

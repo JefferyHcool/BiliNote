@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
-import { getDownloaderCookie, updateDownloaderCookie } from '@/services/downloader' // 你自定义的请求
+import { revealDownloaderCookie, updateDownloaderCookie } from '@/services/downloader' // 你自定义的请求
 import { useParams } from 'react-router-dom'
 import { videoPlatforms } from '@/constant/note.ts'
 
@@ -22,8 +22,10 @@ const CookieSchema = z.object({
   cookie: z.string().min(10, '请填写有效 Cookie'),
 })
 
+type CookieFormValues = z.infer<typeof CookieSchema>
+
 const DownloaderForm = () => {
-  const form = useForm({
+  const form = useForm<CookieFormValues>({
     resolver: zodResolver(CookieSchema),
     defaultValues: { cookie: '' },
   })
@@ -35,7 +37,9 @@ const DownloaderForm = () => {
     const loadCookie = async () => {
       setLoading(true) // 🔁 切换平台时显示 loading
       try {
-        const res = await getDownloaderCookie(id)
+        if (!id) return
+        // 编辑场景需要明文：走 POST /reveal_downloader_cookie（GET 只给掩码值）
+        const res = await revealDownloaderCookie(id)
         const cookie = res?.cookie || ''
         form.reset({ cookie }) // ✅ 正确重置表单值
       } catch (e) {
@@ -49,8 +53,9 @@ const DownloaderForm = () => {
     if (id) loadCookie()
   }, [id]) // 🔁 每当 id 变化时触发
 
-  const onSubmit = async values => {
+  const onSubmit = async (values: CookieFormValues) => {
     try {
+      if (!id) return
       await updateDownloaderCookie({
         platform: id,
         cookie: String(values.cookie),

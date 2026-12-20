@@ -3,11 +3,13 @@ import platform
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, BackgroundTasks
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from typing import Optional
 from app.utils.response import ResponseWrapper as R
 from app.utils.logger import get_logger
 from app.utils.path_helper import get_model_dir
+from app.utils.security import mask_secret
 
 from app.services.cookie_manager import CookieConfigManager
 from app.services.transcriber_config_manager import TranscriberConfigManager
@@ -20,32 +22,93 @@ router = APIRouter()
 cookie_manager = CookieConfigManager()
 transcriber_config_manager = TranscriberConfigManager()
 
+# 支持配置 Cookie 的平台（下载器读取时按同名 key 取）
+COOKIE_PLATFORMS = frozenset({"bilibili", "youtube", "douyin", "kuaishou", "tiktok"})
+
 
 class CookieUpdateRequest(BaseModel):
-    platform: str
-    cookie: str
+    platform: str = Field(max_length=32)
+    cookie: str = Field(max_length=16384)
+
+
+class CookieRevealRequest(BaseModel):
+    """读取明文 Cookie 走 POST + body。
+
+    历史实现是 GET /get_downloader_cookie/{platform}?reveal=1：reveal 出现在
+    query string 里，会进 nginx access log、浏览器历史、Referer，等于把
+    SESSDATA 这类等价于账号密码的票据写进日志文件。
+    """
+    platform: str = Field(max_length=32)
 
 
 @router.get("/get_downloader_cookie/{platform}")
 def get_cookie(platform: str):
+    """返回某个平台的下载 Cookie（**始终是掩码值**）。
+
+    明文改走 POST /reveal_downloader_cookie，且响应带 no-store，
+    避免被中间层/浏览器缓存把票据留在磁盘上。
+    """
+    if platform not in COOKIE_PLATFORMS:
+        return R.error(msg="不支持的平台", code=400)
+
     cookie = cookie_manager.get(platform)
     if not cookie:
         return R.success(msg='未找到Cookies')
+
     return R.success(
-        data={"platform": platform, "cookie": cookie}
+        data={"platform": platform, "configured": True, "masked": True, "cookie": mask_secret(cookie, 3)}
+    )
+
+
+@router.post("/reveal_downloader_cookie")
+def reveal_cookie(data: CookieRevealRequest):
+    """返回某个平台 Cookie 的明文（编辑场景用）。
+
+    仅在确认要编辑时才调用；响应头强制 no-store，避免被代理/浏览器落盘。
+    注意：R.success() 本身已经返回 JSONResponse，这里必须自己拼 body，
+    否则会把一个 JSONResponse 塞进另一个的 content 里。
+    """
+    if data.platform not in COOKIE_PLATFORMS:
+        return R.error(msg="不支持的平台", code=400)
+
+    cookie = cookie_manager.get(data.platform)
+    if not cookie:
+        return R.error(msg="未找到 Cookies", code=404)
+
+    logger.warning("读取了 %s 的明文 Cookie（编辑场景）", data.platform)
+    return JSONResponse(
+        content={
+            "code": 0,
+            "msg": "success",
+            "data": {
+                "platform": data.platform,
+                "configured": True,
+                "masked": False,
+                "cookie": cookie,
+            },
+        },
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, private",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 
 @router.post("/update_downloader_cookie")
 def update_cookie(data: CookieUpdateRequest):
+    if data.platform not in COOKIE_PLATFORMS:
+        return R.error(msg="不支持的平台", code=400)
+    # 防御掩码污染：前端若把掩码值原样提交回来，不能覆盖真实 Cookie
+    if "*" in (data.cookie or ""):
+        return R.error(msg="提交的内容是掩码值，请重新获取真实 Cookie")
+    logger.info("更新下载 Cookie: platform=%s, len=%d", data.platform, len(data.cookie or ""))
     cookie_manager.set(data.platform, data.cookie)
-    return R.success(
-
-    )
+    return R.success()
 
 class TranscriberConfigRequest(BaseModel):
-    transcriber_type: str
-    whisper_model_size: Optional[str] = None
+    transcriber_type: str = Field(max_length=32)
+    whisper_model_size: Optional[str] = Field(default=None, max_length=200)
 
 
 AVAILABLE_TRANSCRIBER_TYPES = [
@@ -78,8 +141,8 @@ def get_transcriber_config():
 
 
 class WhisperCustomModelRequest(BaseModel):
-    name: str
-    target: str  # HF repo_id（如 Systran/faster-whisper-large-v3）或本地模型目录路径
+    name: str = Field(max_length=100)
+    target: str = Field(max_length=512)  # HF repo_id（如 Systran/faster-whisper-large-v3）或本地模型目录路径
 
 
 @router.get("/whisper_models")
@@ -122,7 +185,7 @@ def update_transcriber_config(data: TranscriberConfigRequest):
 
 class ProxyConfigRequest(BaseModel):
     enabled: bool
-    url: Optional[str] = None
+    url: Optional[str] = Field(default=None, max_length=512)
 
 
 @router.get("/proxy_config")
@@ -236,8 +299,8 @@ def get_transcriber_models_status():
 
 
 class ModelDownloadRequest(BaseModel):
-    model_size: str
-    transcriber_type: str = "fast-whisper"  # "fast-whisper" 或 "mlx-whisper"
+    model_size: str = Field(max_length=200)
+    transcriber_type: str = Field(default="fast-whisper", max_length=32)  # "fast-whisper" 或 "mlx-whisper"
 
 
 def _friendly_download_error(e: Exception) -> str:

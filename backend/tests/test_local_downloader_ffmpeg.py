@@ -159,9 +159,12 @@ class LocalDownloaderMissingFfmpegTest(_StubbedModulesTestCase):
         )
 
     def test_download_missing_ffmpeg_raises_clear_error(self):
-        self._assert_clear_ffmpeg_error(
-            lambda: self.downloader.download(self.input_path)
-        )
+        # LocalDownloader.download 默认拒绝上传目录外的绝对路径（ALLOW_LOCAL_ABSOLUTE_PATHS），
+        # 本用例只验证 ffmpeg 缺失时的报错翻译，先显式放行绝对路径。
+        with mock.patch.dict(os.environ, {"ALLOW_LOCAL_ABSOLUTE_PATHS": "true"}):
+            self._assert_clear_ffmpeg_error(
+                lambda: self.downloader.download(self.input_path)
+            )
 
     def test_vanished_executable_is_translated_to_clear_error(self):
         # Resolver found a path, but exec still raises FileNotFoundError
