@@ -25,12 +25,23 @@ type FormFieldContextValue<
 
 const FormFieldContext = React.createContext<FormFieldContextValue>({} as FormFieldContextValue)
 
+// FormField 必须把第三个泛型 TTransformedValues 转发给 ControllerProps。
+//
+// react-hook-form 7.55+ 的 Control / ControllerProps 是三泛型：
+//   Control<TFieldValues, TContext, TTransformedValues>
+// 历史实现只声明了 TFieldValues/TName，control 退化成
+//   Control<TFieldValues, any, TFieldValues>
+// 而 zodResolver 返回的是 Resolver<Input, Context, Output>，Input 与 Output 在
+// schema 用了 .default()/.coerce 时并不相同，于是传入 form.control 时报 TS2719
+// 「Two different types with this name exist, but they are unrelated」。
+// 默认值 TTransformedValues = TFieldValues 保证未显式传第三泛型的调用方行为不变。
 const FormField = <
   TFieldValues extends FieldValues = FieldValues,
   TName extends FieldPath<TFieldValues> = FieldPath<TFieldValues>,
+  TTransformedValues = TFieldValues,
 >({
   ...props
-}: ControllerProps<TFieldValues, TName>) => {
+}: ControllerProps<TFieldValues, TName, TTransformedValues>) => {
   return (
     <FormFieldContext.Provider value={{ name: props.name }}>
       <Controller {...props} />

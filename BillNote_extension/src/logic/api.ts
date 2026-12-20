@@ -103,7 +103,7 @@ export async function addModel(providerId: string, modelName: string): Promise<v
 }
 
 export async function deleteModel(modelId: number | string): Promise<void> {
-  await request(`/api/models/delete/${modelId}`)
+  await request(`/api/models/${modelId}`, { method: 'DELETE' })
 }
 
 // ---- Transcriber ----

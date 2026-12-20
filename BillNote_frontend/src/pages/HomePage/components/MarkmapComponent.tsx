@@ -173,8 +173,8 @@ async function exportSvgToPngBlob(svgEl: SVGSVGElement): Promise<Blob> {
 export interface MarkmapEditorProps {
   /** 要渲染的 Markdown 文本 */
   value: string
-  /** 内容变化时的回调 */
-  onChange: (value: string) => void
+  /** 内容变化时的回调。当前编辑器是只读的，调用方一律传空函数，故声明为可选 */
+  onChange?: (value: string) => void
   /** Toolbar 上要展示的 item id 列表，默认使用 Toolbar.defaultItems */
   toolbarItems?: string[]
   /** 自定义按钮列表，会依次注册 */
@@ -187,14 +187,16 @@ export interface MarkmapEditorProps {
 
 export default function MarkmapEditor({
   value,
-  onChange,
+  // onChange 是纯预留接口：编辑器本身是只读渲染，正文由父组件通过 value 传入，
+  // 组件内唯一的调用点是 553 行被注释掉的 handleChange。这里摘掉避免 noUnusedLocals 报错。
+  onChange: _onChange,
   toolbarItems,
   customButtons = [],
   height = '600px',
   title = 'mindmap',
 }: MarkmapEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null)
-  const mmRef = useRef<Markmap | undefined>()
+  const mmRef = useRef<Markmap | undefined>(undefined)
   const toolbarRef = useRef<HTMLDivElement>(null)
 
   // 用于跟踪是否处于全屏状态

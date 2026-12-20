@@ -7,14 +7,14 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form.tsx'
-import { useEffect,useState } from 'react'
-import { useForm, useWatch } from 'react-hook-form'
+import { useEffect, useState } from 'react'
+import { useForm, useWatch, type FieldErrors } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 
 import { Info, Loader2, Plus } from 'lucide-react'
 import { Alert, AlertDescription } from '@/components/ui/alert.tsx'
-import { generateNote } from '@/services/note.ts'
+import { generateNote, type GenerateNotePayload } from '@/services/note.ts'
 import { uploadFile } from '@/services/upload.ts'
 import { useTaskStore } from '@/store/taskStore'
 import { useModelStore } from '@/store/modelStore'
@@ -25,7 +25,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip.tsx'
 import { Checkbox } from '@/components/ui/checkbox.tsx'
-import { ScrollArea } from '@/components/ui/scroll-area.tsx'
 import { Button } from '@/components/ui/button.tsx'
 import {
   Select,
@@ -37,7 +36,6 @@ import {
 import { Input } from '@/components/ui/input.tsx'
 import { Textarea } from '@/components/ui/textarea.tsx'
 import { noteStyles, noteFormats, videoPlatforms } from '@/constant/note.ts'
-import { fetchModels } from '@/services/model.ts'
 import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 
@@ -86,7 +84,27 @@ const formSchema = z
     }
   })
 
-export type NoteFormValues = z.infer<typeof formSchema>
+/** 持久化/后端回来的 quality 是裸 string，收窄成 schema 里的枚举；非法值兜底 medium。 */
+const QUALITY_VALUES = ['fast', 'medium', 'slow'] as const
+type Quality = (typeof QUALITY_VALUES)[number]
+const toQuality = (v: string | undefined): Quality =>
+  (QUALITY_VALUES as readonly string[]).includes(v ?? '') ? (v as Quality) : 'medium'
+
+/** grid_size 在 schema 里是 tuple，持久化回来是 number[]；长度不对时兜底 [2, 2]。 */
+const toGridSize = (v: number[] | undefined): [number, number] =>
+  v && v.length >= 2 ? [v[0], v[1]] : [2, 2]
+
+/**
+ * 表单值类型。
+ *
+ * 注意 Input 与 Output 并不相同：schema 里的 `.default([])` / `.default(6)` /
+ * `z.coerce.number()` 会让 input 侧可选、output 侧必填。
+ * useForm 必须显式传三个泛型 <Input, Context, Output>，与 zodResolver 返回的
+ * Resolver<Input, Context, Output> 对齐；只传一个泛型时 control 的第三个参数
+ * 默认等于 TFieldValues，与 resolver 推导出的 Output 冲突 → TS2719。
+ */
+export type NoteFormInput = z.input<typeof formSchema>
+export type NoteFormValues = z.output<typeof formSchema>
 
 /* -------------------- 可复用子组件 -------------------- */
 const SectionHeader = ({ title, tip }: { title: string; tip?: string }) => (
@@ -135,13 +153,15 @@ const NoteForm = () => {
   const navigate = useNavigate();
   const [isUploading, setIsUploading] = useState(false)
   const [uploadSuccess, setUploadSuccess] = useState(false)
+  // null = 尚未收到进度（浏览器没给 total 时保持 null，只显示「上传中」）
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null)
   /* ---- 全局状态 ---- */
   const { addPendingTask, currentTaskId, setCurrentTask, getCurrentTask, retryTask } =
     useTaskStore()
-  const { loadEnabledModels, modelList, showFeatureHint, setShowFeatureHint } = useModelStore()
+  const { loadEnabledModels, modelList } = useModelStore()
 
   /* ---- 表单 ---- */
-  const form = useForm<NoteFormValues>({
+  const form = useForm<NoteFormInput, unknown, NoteFormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       platform: 'bilibili',
@@ -180,13 +200,16 @@ const NoteForm = () => {
       video_url: formData.video_url || '',
       model_name: formData.model_name || modelList[0]?.model_name || '',
       style: formData.style || 'minimal',
-      quality: formData.quality || 'medium',
+      // quality 来自持久化的 string，必须收窄成 schema 里的枚举，
+      // 否则 reset 的入参与 NoteFormInput 不兼容
+      quality: toQuality(formData.quality),
       extras: formData.extras || '',
       screenshot: formData.screenshot ?? false,
       link: formData.link ?? false,
       video_understanding: formData.video_understanding ?? false,
       video_interval: formData.video_interval ?? 6,
-      grid_size: formData.grid_size ?? [2, 2],
+      // schema 侧是 tuple [number, number]，持久化回来是 number[]
+      grid_size: toGridSize(formData.grid_size),
       format: formData.format ?? [],
     })
   }, [
@@ -206,28 +229,34 @@ const NoteForm = () => {
     formData.append('file', file)
     setIsUploading(true)
     setUploadSuccess(false)
+    setUploadPercent(0)
 
     try {
-  
-      const  data  = await uploadFile(formData)
-        cb(data.url)
-        setUploadSuccess(true)
+      const data = await uploadFile(formData, setUploadPercent)
+      cb(data.url)
+      setUploadSuccess(true)
     } catch (err) {
       console.error('上传失败:', err)
       // message.error('上传失败，请重试')
     } finally {
       setIsUploading(false)
+      setUploadPercent(null)
     }
   }
 
   const onSubmit = async (values: NoteFormValues) => {
-    console.log('Not even go here')
-    const payload: NoteFormValues = {
+    // 显式标注 payload：generateNote 的入参类型与表单值并非同一组类型
+    // （表单是 video_understanding，后端要的是同名布尔；grid_size 表单是 tuple），
+    // 不标注的话拼错字段名不会报错，只会静默不生效。
+    const payload: GenerateNotePayload = {
       ...values,
       video_url:
-        values.platform === 'local' ? values.video_url : withScheme(values.video_url || ''),
-      provider_id: modelList.find(m => m.model_name === values.model_name)!.provider_id,
+        values.platform === 'local' ? values.video_url || '' : withScheme(values.video_url || ''),
+      provider_id: modelList.find(m => m.model_name === values.model_name)?.provider_id || '',
       task_id: currentTaskId || '',
+      // 后端收 list（不是 tuple），显式展开成可变数组
+      grid_size: values.grid_size ? [...values.grid_size] : [2, 2],
+      format: values.format ?? [],
     }
     if (currentTaskId) {
       retryTask(currentTaskId, payload)
@@ -237,6 +266,8 @@ const NoteForm = () => {
     // message.success('已提交任务')
     try {
       const data = await generateNote(payload)
+      // generateNote 在后端没返回 task_id 时返回 null（已弹过 toast），不能直接解引用
+      if (!data) return
       addPendingTask(data.task_id, values.platform, payload)
     } catch (e: any) {
       // 就绪门禁：本地转写模型还没下载好。后端返回 reason='transcriber_model_not_ready'，
@@ -255,7 +286,7 @@ const NoteForm = () => {
       console.error('提交任务失败：', e)
     }
   }
-  const onInvalid = (errors: FieldErrors<NoteFormValues>) => {
+  const onInvalid = (errors: FieldErrors<NoteFormInput>) => {
     console.warn('表单校验失败：', errors)
     // message.error('请完善所有必填项后再提交')
   }
@@ -381,7 +412,18 @@ const NoteForm = () => {
                       }}
                     >
                       {isUploading ? (
-                        <p className="text-center text-sm text-blue-500">上传中，请稍候…</p>
+                        <div className="w-full px-8 text-center">
+                          <p className="text-sm text-blue-500">
+                            {uploadPercent === null ? '上传中，请稍候…' : `上传中 ${uploadPercent}%`}
+                          </p>
+                          {/* 大文件上传要几分钟，没有进度条用户会以为卡死 */}
+                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-blue-100">
+                            <div
+                              className="h-full rounded-full bg-blue-500 transition-all duration-150"
+                              style={{ width: `${uploadPercent ?? 0}%` }}
+                            />
+                          </div>
+                        </div>
                       ) : uploadSuccess ? (
                         <p className="text-center text-sm text-green-500">上传成功！</p>
                       ) : (
@@ -402,7 +444,6 @@ const NoteForm = () => {
             {
 
              modelList.length>0?(     <FormField
-               className="w-full"
                control={form.control}
                name="model_name"
                render={({ field }) => (
@@ -445,7 +486,6 @@ const NoteForm = () => {
 
             {/* 笔记风格 */}
             <FormField
-              className="w-full"
               control={form.control}
               name="style"
               render={({ field }) => (
@@ -480,13 +520,15 @@ const NoteForm = () => {
             <FormField
               control={form.control}
               name="video_understanding"
-              render={({ field }) => (
+              render={() => (
                 <FormItem>
                   <div className="flex items-center gap-2">
                     <FormLabel>启用</FormLabel>
                     <Checkbox
                       checked={videoUnderstandingEnabled}
-                      onCheckedChange={v => form.setValue('video_understanding', v)}
+                      // radix 的 CheckedState 是 boolean | 'indeterminate'，
+                      // 表单字段只收 boolean，必须显式收窄
+                      onCheckedChange={v => form.setValue('video_understanding', v === true)}
                     />
                   </div>
                   <FormMessage />

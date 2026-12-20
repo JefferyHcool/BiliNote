@@ -35,7 +35,8 @@ export default function Transcriber() {
   const [selectedModelSize, setSelectedModelSize] = useState('')
   const [modelStatuses, setModelStatuses] = useState<ModelStatus[]>([])
   const [mlxModelStatuses, setMlxModelStatuses] = useState<ModelStatus[]>([])
-  const [mlxAvailable, setMlxAvailable] = useState(false)
+  // 只写不读：mlx 是否可用从未在 UI 上展示，这里保留 setter 去掉无用 state
+  const [, setMlxAvailable] = useState(false)
   // 自定义模型表单
   const [newModelName, setNewModelName] = useState('')
   const [newModelTarget, setNewModelTarget] = useState('')

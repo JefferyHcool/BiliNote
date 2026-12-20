@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Path
 from pydantic import BaseModel
 
 from app.services.model import ModelService
@@ -19,8 +19,10 @@ def model_list():
         return R.success(modelService.get_all_models(True),msg="获取模型列表成功")
     except Exception as e:
         return R.error(e)
-@router.get("/models/delete/{model_id}")
-def delete_model(model_id: int):
+@router.delete("/models/{model_id}")
+def delete_model(model_id: int = Path(..., ge=1)):
+    """删除模型。历史实现是 GET /models/delete/{model_id}，
+    副作用操作不应走 GET（会被浏览器预取/爬虫意外触发）。"""
     try:
         success = modelService.delete_model_by_id(model_id)
         if success:

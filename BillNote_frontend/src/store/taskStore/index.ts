@@ -6,7 +6,24 @@ import toast from 'react-hot-toast'
 import { get, set, del } from 'idb-keyval'
 
 
-export type TaskStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILD'
+/**
+ * 与 backend/app/enmus/task_status_enums.py 的 TaskStatus 保持一致。
+ * 历史实现只有 PENDING/RUNNING/SUCCESS/FAILED/NOT_FOUND，而 RUNNING 后端根本
+ * 不会返回，PARSING/DOWNLOADING/TRANSCRIBING/... 这些真实状态反而被漏掉了 ——
+ * 结果就是轮询拿到的 status 无法赋给这个类型。
+ * NOT_FOUND 是 /task_status 对「任务不存在」的约定返回值，不是后端枚举成员。
+ */
+export type TaskStatus =
+  | 'PENDING'
+  | 'PARSING'
+  | 'DOWNLOADING'
+  | 'TRANSCRIBING'
+  | 'SUMMARIZING'
+  | 'FORMATTING'
+  | 'SAVING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'NOT_FOUND'
 
 export interface AudioMeta {
   cover_url: string
@@ -45,6 +62,13 @@ export interface Task {
   status: TaskStatus
   audioMeta: AudioMeta
   createdAt: string
+  /** addPendingTask 写入的平台标识；removeTask 删除时要用（历史代码读了但接口没声明） */
+  platform?: string
+  /**
+   * 持久化时正文/转写被裁掉了（见 persist 的 partialize），需要重新从后端拉。
+   * useTaskPolling 会把这类任务纳入轮询，命中 SUCCESS 后自动回填。
+   */
+  resultMissing?: boolean
   formData: {
     video_url: string
     link: undefined | boolean
@@ -53,6 +77,17 @@ export interface Task {
     quality: string
     model_name: string
     provider_id: string
+    /** 笔记风格，写入 markdown 版本记录时用（历史代码读了但接口没声明） */
+    style?: string
+    /**
+     * 下面几个字段 NoteForm 的 form.reset() 一直在读，但接口历史没声明 ——
+     * 结果是「重新生成」时这些字段被静默丢弃成 undefined，TS 也不报错。
+     */
+    extras?: string
+    video_understanding?: boolean
+    video_interval?: number
+    grid_size?: number[]
+    format?: string[]
   }
 }
 
@@ -61,11 +96,51 @@ interface TaskStore {
   currentTaskId: string | null
   addPendingTask: (taskId: string, platform: string) => void
   updateTaskContent: (id: string, data: Partial<Omit<Task, 'id' | 'createdAt'>>) => void
-  removeTask: (id: string) => void
+  /**
+   * 删除一条任务记录。
+   * @param opts.skipBackend 只清本地，不调后端 delete_task（后端已确认无此任务时用）
+   */
+  removeTask: (id: string, opts?: { skipBackend?: boolean }) => Promise<void>
   clearTasks: () => void
   setCurrentTask: (taskId: string | null) => void
   getCurrentTask: () => Task | null
   retryTask: (id: string) => void
+}
+
+const EMPTY_TRANSCRIPT: Transcript = {
+  full_text: '',
+  language: '',
+  raw: null,
+  segments: [],
+}
+
+/**
+ * 持久化裁剪：只保留「恢复列表 + 重试」必需的字段。
+ *
+ * 历史实现把整个 tasks 原样写进 IndexedDB —— 每个任务的 markdown 全文 +
+ * transcript.segments（长视频可达 MB 级）都在里面。而 zustand persist 每次
+ * state 变化都会全量 JSON.stringify 再写一次，useTaskPolling 每 3 秒只要有
+ * 状态变化就触发 updateTaskContent，于是「每次轮询 = 全量序列化 + 全量写库」，
+ * 任务多了之后是首页卡顿的主要来源。
+ *
+ * 保留：id / status / createdAt / audioMeta / formData（重试要复用）
+ * 丢弃：markdown 正文、transcript 全文与 segments —— 标记 resultMissing，
+ *      由 useTaskPolling 从 /task_status 回填。
+ */
+function compactTaskForStorage(task: Task): Task {
+  const hasHeavyContent =
+    (typeof task.markdown === 'string' && task.markdown.length > 0) ||
+    (Array.isArray(task.markdown) && task.markdown.length > 0) ||
+    (task.transcript?.segments?.length ?? 0) > 0
+
+  if (!hasHeavyContent) return task
+
+  return {
+    ...task,
+    markdown: [],
+    transcript: { ...EMPTY_TRANSCRIPT },
+    resultMissing: true,
+  }
 }
 
 export const useTaskStore = create<TaskStore>()(
@@ -111,7 +186,16 @@ export const useTaskStore = create<TaskStore>()(
             tasks: state.tasks.map(task => {
               if (task.id !== id) return task
 
-              if (task.status === 'SUCCESS' && data.status === 'SUCCESS') return task
+              // 已成功且内容完整 → 幂等跳过，避免每次轮询都重新生成一个 markdown 版本。
+              // 但如果内容被持久化裁剪过（resultMissing），必须放行以便回填。
+              if (
+                task.status === 'SUCCESS' &&
+                data.status === 'SUCCESS' &&
+                !task.resultMissing
+              ) return task
+
+              // 回填了正文/转写 → 清掉「内容待拉取」标记
+              const filled = data.markdown !== undefined || data.transcript !== undefined
 
               // 如果是 markdown 字符串，封装为版本
               if (typeof data.markdown === 'string') {
@@ -146,10 +230,11 @@ export const useTaskStore = create<TaskStore>()(
                   ...task,
                   ...data,
                   markdown: updatedMarkdown,
+                  ...(filled ? { resultMissing: false } : {}),
                 }
               }
 
-              return { ...task, ...data }
+              return { ...task, ...data, ...(filled ? { resultMissing: false } : {}) }
             }),
           })),
 
@@ -203,7 +288,7 @@ export const useTaskStore = create<TaskStore>()(
       },
 
 
-      removeTask: async id => {
+      removeTask: async (id, opts) => {
         const task = get().tasks.find(t => t.id === id)
 
         // 更新 Zustand 状态
@@ -212,11 +297,17 @@ export const useTaskStore = create<TaskStore>()(
           currentTaskId: state.currentTaskId === id ? null : state.currentTaskId,
         }))
 
-        // 调用后端删除接口（如果找到了任务）
-        if (task) {
+        // skipBackend：仅清本地记录，不动后端文件。
+        // 用于「后端已确认没有这个任务」的自动清理路径（useTaskPolling 收到 NOT_FOUND），
+        // 那时后端本来就没有产物可删，再调 delete_task 只会拿空 video_id 去请求。
+        if (task && !opts?.skipBackend) {
           await delete_task({
             video_id: task.audioMeta.video_id,
-            platform: task.platform,
+            // platform 可能在旧数据里缺失，退回 formData 里的值
+            platform: task.platform || task.formData.platform,
+            // 传 task_id 让后端精确删除；audioMeta.video_id 为空（旧数据 / 未完成的任务）
+            // 时只靠 video_id 会查不到记录，导致文件与向量索引残留。
+            task_id: task.id,
           })
         }
       },
@@ -239,6 +330,11 @@ export const useTaskStore = create<TaskStore>()(
           await del(name)
         },
       })),
+      // 只落盘摘要，正文/转写按需回填（见 compactTaskForStorage 注释）
+      partialize: state => ({
+        ...state,
+        tasks: state.tasks.map(compactTaskForStorage),
+      }),
     }
   )
 )

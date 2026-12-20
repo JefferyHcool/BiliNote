@@ -1,4 +1,4 @@
-import axios, { AxiosInstance, AxiosResponse } from 'axios';
+import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import toast from 'react-hot-toast'
 
 // 统一响应类型
@@ -16,16 +16,51 @@ declare module 'axios' {
   }
 }
 
-// 模拟一个消息提示函数 (实际项目中会使用UI库的组件，如 Ant Design 的 message 或 Element UI 的 ElMessage)
-// This function simulates a message display (in real projects, you'd use a UI library's component)
+/**
+ * 响应拦截器会把后端信封 `{code,msg,data}` 解包，只把 `data` 交给调用方；
+ * 业务失败则 reject 出整个信封。
+ *
+ * 但 `axios.create()` 的返回类型是 `AxiosInstance`，其 get/post/... 一律声明为
+ * `Promise<AxiosResponse>` —— 与拦截器的实际行为不符，会直接埋坑：
+ * `res.status` 会被推断成 **HTTP 状态码 number** 而不是任务状态字符串，
+ * 于是 `res.status === 'SUCCESS'` 在 TS 眼里是「number 与 string 无交集」，
+ * 真写错了也编译通过（useTaskPolling / services/note.ts 里就是这么错的）。
+ *
+ * 这里按拦截器的真实行为重新声明各方法返回类型。默认泛型用 any，
+ * 保证既有调用点行为不变，只是去掉了那层错误的 AxiosResponse 外壳。
+ */
+export interface RequestInstance extends Omit<AxiosInstance, 'get' | 'post' | 'put' | 'patch' | 'delete'> {
+  get<T = any>(url: string, config?: AxiosRequestConfig): Promise<T>
+  post<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T>
+  put<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T>
+  patch<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<T>
+  delete<T = any>(url: string, config?: AxiosRequestConfig): Promise<T>
+}
 
 const baseURL = import.meta.env.VITE_API_BASE_URL;
 
 // 创建实例
- const request: AxiosInstance = axios.create({
+const request = axios.create({
   baseURL: baseURL || '/api',
   timeout: 10000,
-});
+}) as unknown as RequestInstance;
+
+// 请求拦截器：后端配置了 BACKEND_TOKEN 时带上访问令牌
+// 令牌来源优先级：localStorage（用户自填）> 构建期变量 VITE_BACKEND_TOKEN
+request.interceptors.request.use((config) => {
+  const token =
+    (typeof localStorage !== 'undefined' && localStorage.getItem('bilinote_backend_token')) ||
+    import.meta.env.VITE_BACKEND_TOKEN
+  if (token) {
+    const headers: any = config.headers ?? {}
+    if (typeof headers.set === 'function')
+      headers.set('X-Bili-Token', token)
+    else
+      headers['X-Bili-Token'] = token
+    config.headers = headers
+  }
+  return config
+})
 
 // 响应拦截器
 request.interceptors.response.use(
