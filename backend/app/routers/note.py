@@ -95,29 +95,35 @@ PREFETCHED_SOURCE = "prefetched"
 def _drop_prefetched_transcript_cache(task_id: str) -> None:
     """重试时用户已移除字幕（请求不再带 prefetched_transcript），清掉上次预取的缓存。
 
-    只动带来源标记的文件：平台字幕 / 转写产生的缓存要保留，避免 LLM 失败重试时重新转写。
+    - transcript 只删带 prefetched 来源标记的：平台字幕 / 转写产生的缓存保留，避免
+      LLM 失败重试时重新转写；
+    - audio 只删 file_path 为空的 skip_download 残留：否则会被 _download_media 当作
+      有效缓存复用，转写拿到空路径失败。
     """
-    target = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_transcript.json")
-    audio_target = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_audio.json")
-    if not os.path.exists(target):
-        return
-    try:
-        with open(target, "r", encoding="utf-8") as f:
-            should_drop = json.load(f).get("source") == PREFETCHED_SOURCE
-        # 必须在 with 之外删：Windows 下句柄未释放时删除会报 WinError 32
-        if should_drop:
-            os.remove(target)
-            logger.info(f"重试不再携带字幕，已清理预取字幕缓存: {target}")
-            # skip_download 模式写入的 _audio.json 里 file_path 为空，残留会被
-            # _download_media 当作有效缓存复用，导致转写拿到空路径失败，一并清理。
-            if os.path.exists(audio_target):
-                try:
-                    os.remove(audio_target)
-                    logger.info(f"重试不再携带字幕，已清理残留音频缓存: {audio_target}")
-                except OSError as e:
-                    logger.warning(f"清理残留音频缓存失败 ({audio_target}): {e}")
-    except Exception as e:
-        logger.warning(f"清理预取字幕缓存失败 (task_id={task_id}): {e}")
+    transcript_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_transcript.json")
+    audio_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_audio.json")
+
+    if os.path.exists(transcript_path):
+        try:
+            with open(transcript_path, "r", encoding="utf-8") as f:
+                should_drop = json.load(f).get("source") == PREFETCHED_SOURCE
+            # 必须在 with 之外删：Windows 下句柄未释放时删除会报 WinError 32
+            if should_drop:
+                os.remove(transcript_path)
+                logger.info(f"重试不再携带字幕，已清理预取字幕缓存: {transcript_path}")
+        except Exception as e:
+            logger.warning(f"清理预取字幕缓存失败 (task_id={task_id}): {e}")
+
+    if os.path.exists(audio_path):
+        try:
+            with open(audio_path, "r", encoding="utf-8") as f:
+                has_file = bool(json.load(f).get("file_path"))
+            # 同样必须在 with 之外删：Windows 下句柄未释放时删除会报 WinError 32
+            if not has_file:
+                os.remove(audio_path)
+                logger.info(f"重试不再携带字幕，已清理空路径音频缓存: {audio_path}")
+        except Exception as e:
+            logger.warning(f"清理音频缓存失败 (task_id={task_id}): {e}")
 
 
 def save_note_to_file(task_id: str, note):
