@@ -98,6 +98,7 @@ def _drop_prefetched_transcript_cache(task_id: str) -> None:
     只动带来源标记的文件：平台字幕 / 转写产生的缓存要保留，避免 LLM 失败重试时重新转写。
     """
     target = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_transcript.json")
+    audio_target = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_audio.json")
     if not os.path.exists(target):
         return
     try:
@@ -107,6 +108,14 @@ def _drop_prefetched_transcript_cache(task_id: str) -> None:
         if should_drop:
             os.remove(target)
             logger.info(f"重试不再携带字幕，已清理预取字幕缓存: {target}")
+            # skip_download 模式写入的 _audio.json 里 file_path 为空，残留会被
+            # _download_media 当作有效缓存复用，导致转写拿到空路径失败，一并清理。
+            if os.path.exists(audio_target):
+                try:
+                    os.remove(audio_target)
+                    logger.info(f"重试不再携带字幕，已清理残留音频缓存: {audio_target}")
+                except OSError as e:
+                    logger.warning(f"清理残留音频缓存失败 ({audio_target}): {e}")
     except Exception as e:
         logger.warning(f"清理预取字幕缓存失败 (task_id={task_id}): {e}")
 
@@ -229,7 +238,8 @@ async def parse_local_subtitle(file: UploadFile = File(...)):
     prefetched_transcript 一起提交，从而跳过平台字幕抓取与语音转写。
     """
     try:
-        raw = await file.read()
+        # 多读 1 字节用于判断是否超限，避免先全量读进内存
+        raw = await file.read(MAX_SUBTITLE_BYTES + 1)
         if len(raw) > MAX_SUBTITLE_BYTES:
             return R.error(msg=f"字幕文件过大（上限 {MAX_SUBTITLE_BYTES // (1024 * 1024)}MB）", code=400)
         if not raw:
