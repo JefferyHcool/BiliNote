@@ -71,9 +71,12 @@ class NoteGenerator:
         self.model_size: str = config_manager.get_whisper_model_size()
         self.device: Optional[str] = None
         self.transcriber_type: str = config_manager.get_transcriber_type()
-        self.transcriber: Transcriber = self._init_transcriber()
+        # 转写器延迟到真正需要时再创建：WhisperTranscriber 构造即加载/下载模型。
+        # 已有字幕（平台字幕 / 插件预取 / 用户导入的本地字幕）时根本用不到，
+        # 提前实例化会让这类任务白等几分钟甚至直接失败。
+        self.transcriber: Optional[Transcriber] = None
         self.video_path: Optional[Path] = None
-        self.video_img_urls=[]
+        self.video_img_urls = []
         logger.info("NoteGenerator 初始化完成")
 
 
@@ -556,9 +559,11 @@ class NoteGenerator:
             except Exception as e:
                 logger.warning(f"加载转写缓存失败，将重新转写：{e}")
 
-        # 调用转写器
+        # 调用转写器（首次使用时才实例化）
         try:
             logger.info("开始转写音频")
+            if self.transcriber is None:
+                self.transcriber = self._init_transcriber()
             transcript = self.transcriber.transcript(file_path=audio_file)
             transcript_cache_file.write_text(json.dumps(asdict(transcript), ensure_ascii=False, indent=2), encoding="utf-8")
             logger.info(f"转写并缓存成功 ({transcript_cache_file})")
