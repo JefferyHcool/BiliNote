@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { sendMessage } from 'webext-bridge/popup'
 import { detectPlatform } from '~/logic/platform'
 import { settings, settingsReady, tasks, tasksReady, upsertTask } from '~/logic/storage'
 import { generateNote, getTaskStatus, resolveImageUrl } from '~/logic/api'
@@ -55,6 +56,28 @@ async function poll(taskId: string) {
   }
 }
 
+// 提交前经后台预同步 Cookie，与页面内发起的任务遵循同一套开关、授权与平台勾选规则；最多等待 4.5 秒（后台 4 秒超时）
+async function presyncCookie() {
+  const p = platform.value
+  if (!p || p === 'local')
+    return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      sendMessage('bilinote-presync-cookie', { platform: p }, 'background'),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 4_500)
+      }),
+    ])
+  }
+  catch (e) {
+    console.warn('预同步 Cookie 失败（忽略继续）：', e)
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 async function start() {
   errorMsg.value = ''
   if (!supported.value) {
@@ -69,6 +92,7 @@ async function start() {
   try {
     // B 站：在用户浏览器里直接抓字幕（带本地登录态 cookie），跳过后端的 download_subtitles 与音频转写
     const prefetched = platform.value === 'bilibili' ? await fetchBilibiliSubtitle(tabUrl.value) : null
+    await presyncCookie()
     const formats = settings.value.formats || []
     const { task_id } = await generateNote({
       video_url: tabUrl.value,
@@ -177,7 +201,9 @@ onUnmounted(() => {
         <span class="font-semibold text-base">BiliNote</span>
         <PlatformBadge :platform="platform" />
       </div>
-      <button class="text-xs text-gray-500 hover:text-gray-800" @click="openOptions">设置</button>
+      <button class="text-xs text-gray-500 hover:text-gray-800" @click="openOptions">
+        设置
+      </button>
     </header>
 
     <div class="text-xs text-gray-500 truncate" :title="normalizeVideoTitle(tabTitle) || tabUrl">
@@ -221,7 +247,9 @@ onUnmounted(() => {
       </div>
 
       <details class="text-xs">
-        <summary class="cursor-pointer text-gray-500">高级</summary>
+        <summary class="cursor-pointer text-gray-500">
+          高级
+        </summary>
         <label class="flex flex-col gap-1 mt-2">
           <span class="text-gray-600">额外提示词（追加到 prompt 末尾）</span>
           <textarea
@@ -325,7 +353,9 @@ onUnmounted(() => {
     </section>
 
     <details v-if="(tasks?.length ?? 0) > 0" class="text-xs">
-      <summary class="cursor-pointer text-gray-500">最近任务（{{ tasks!.length }}）</summary>
+      <summary class="cursor-pointer text-gray-500">
+        最近任务（{{ tasks!.length }}）
+      </summary>
       <ul class="mt-1 flex flex-col gap-1 max-h-32 overflow-auto">
         <li
           v-for="t in tasks"

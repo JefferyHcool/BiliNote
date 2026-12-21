@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { getProviders, ping } from '~/logic/api'
+import { onMounted, ref, watch } from 'vue'
+import { getModelsByProvider, getProviders, ping } from '~/logic/api'
+import { shouldClearStaleTrustedOrigin, shouldRevokeAutoSyncOnBackendChange } from '~/logic/cookies'
 import { settings, settingsReady } from '~/logic/storage'
-import { getModelsByProvider } from '~/logic/api'
-import { NOTE_FORMATS, NOTE_STYLES, type Model, type NoteFormat, type Provider } from '~/logic/types'
-import { watch } from 'vue'
+import type { Model, NoteFormat, Provider } from '~/logic/types'
+import { NOTE_FORMATS, NOTE_STYLES } from '~/logic/types'
 
 function toggleFormat(value: NoteFormat, checked: boolean) {
   const cur = settings.value.formats || []
@@ -16,6 +16,7 @@ function toggleFormat(value: NoteFormat, checked: boolean) {
 const providers = ref<Provider[]>([])
 const models = ref<Model[]>([])
 const status = ref<{ kind: 'idle' | 'ok' | 'err', text: string }>({ kind: 'idle', text: '' })
+const autoSyncRevokedHint = ref(false)
 const loading = ref(false)
 
 async function refresh() {
@@ -63,6 +64,20 @@ watch(() => settings.value?.providerId, (id) => {
     refreshModels(id)
 })
 
+watch(() => settings.value?.backendUrl, () => {
+  if (!settings.value)
+    return
+  if (shouldRevokeAutoSyncOnBackendChange(settings.value)) {
+    settings.value.autoSyncCookies = false
+    settings.value.autoSyncConsentVersion = 0
+    settings.value.trustedBackendOrigin = ''
+    autoSyncRevokedHint.value = true
+  }
+  else if (shouldClearStaleTrustedOrigin(settings.value)) {
+    settings.value.trustedBackendOrigin = ''
+  }
+}, { flush: 'sync' })
+
 onMounted(async () => {
   await settingsReady
   if (settings.value.backendUrl)
@@ -72,13 +87,19 @@ onMounted(async () => {
 
 <template>
   <div class="p-6 max-w-2xl">
-    <h1 class="text-xl font-bold mb-4">通用</h1>
+    <h1 class="text-xl font-bold mb-4">
+      通用
+    </h1>
 
     <section class="section-card">
-      <h2 class="font-semibold">后端地址</h2>
+      <h2 class="font-semibold">
+        后端地址
+      </h2>
       <div class="flex gap-2">
         <input v-model="settings.backendUrl" class="input flex-1" placeholder="http://localhost:8483">
-        <button class="btn-secondary" @click="testConnection">测试连通</button>
+        <button class="btn-secondary" @click="testConnection">
+          测试连通
+        </button>
         <button class="btn-secondary" :disabled="loading" @click="refresh">
           {{ loading ? '加载中…' : '刷新' }}
         </button>
@@ -94,13 +115,18 @@ onMounted(async () => {
       >
         {{ status.text }}
       </div>
+      <p v-if="autoSyncRevokedHint" class="text-xs text-amber-700">
+        检测到后端地址已变更（包括本机换端口），已自动关闭 Cookie 自动同步，如需继续请在「下载配置」页对新地址重新开启。
+      </p>
       <p class="text-xs text-gray-500">
         默认 http://localhost:8483 — 需要在该地址先跑起 BiliNote 后端
       </p>
     </section>
 
     <section class="section-card">
-      <h2 class="font-semibold">默认供应商与模型</h2>
+      <h2 class="font-semibold">
+        默认供应商与模型
+      </h2>
       <label class="flex flex-col gap-1 text-sm">
         <span class="text-gray-600">供应商</span>
         <select v-model="settings.providerId" class="input">
@@ -123,7 +149,9 @@ onMounted(async () => {
     </section>
 
     <section class="section-card">
-      <h2 class="font-semibold">默认生成选项</h2>
+      <h2 class="font-semibold">
+        默认生成选项
+      </h2>
       <div class="grid grid-cols-2 gap-3 text-sm">
         <label class="flex flex-col gap-1">
           <span class="text-gray-600">画质</span>
@@ -167,7 +195,9 @@ onMounted(async () => {
     </section>
 
     <section class="section-card">
-      <h2 class="font-semibold">视频理解（多模态）</h2>
+      <h2 class="font-semibold">
+        视频理解（多模态）
+      </h2>
       <p class="text-xs text-gray-500">
         启用后会按抽帧间隔截取视频帧拼成网格图，连同字幕一起喂给视觉模型，提升画面相关问题的回答质量。
         <strong class="text-amber-700">需要选择视觉模型</strong>（GPT-4o / Gemini / Claude 等），文字模型会忽略图片。

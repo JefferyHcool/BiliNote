@@ -129,7 +129,34 @@ export interface Settings {
   video_interval: number
   // 拼图网格 [rows, cols]，每张拼图最多 rows*cols 帧。默认 [2,2]
   grid_size: [number, number]
+  // 自动定时同步浏览器 Cookie 到后端（默认关闭，需用户主动开启）
+  autoSyncCookies: boolean
+  // 自动同步周期（分钟），默认 30
+  cookieSyncIntervalMinutes: number
+  // 参与自动同步的平台列表，默认 ['bilibili']；空数组表示用户主动全部取消
+  autoSyncPlatforms: Array<Exclude<Platform, 'local'>>
+  // 自动同步授权版本（当前版本 1）；缺失或旧版本一律视为未授权关闭
+  autoSyncConsentVersion?: number
+  // 用户确认信任的后端 origin；后端地址变更为未信任的非本机地址时自动关闭自动同步
+  trustedBackendOrigin?: string
 }
+
+export type CookieSyncSource = 'auto' | 'manual'
+
+export interface CookiePlatformSyncStatus {
+  lastSyncAt: number
+  count: number
+  hash: string
+  // skipped 只作为返回值（授权在上传前被撤销），不会写入存储
+  status: 'synced' | 'unchanged' | 'empty' | 'error' | 'skipped'
+  error?: string
+  // 最近一次状态来自自动同步还是手动同步
+  source?: CookieSyncSource
+  // 最近一次实际上传成功的时间，用于周期性复核
+  uploadedAt?: number
+}
+
+export type CookieSyncStateMap = Partial<Record<Exclude<Platform, 'local'>, CookiePlatformSyncStatus>>
 
 export interface ProviderUpdatePayload {
   id: string
@@ -182,4 +209,3 @@ export interface DeployStatus {
   whisper: { model_size: string, transcriber_type: string }
   ffmpeg: { available: boolean }
 }
-
