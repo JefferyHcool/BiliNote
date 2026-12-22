@@ -314,5 +314,58 @@ class TestFavoriteBatchExecution(unittest.TestCase):
         self.assertEqual(batch["videos"][0]["status"], "success")
 
 
+    def test_worker_times_out_when_existing_task_never_finishes(self):
+        batch_id = "test-timeout-favorite-batch"
+        task_id = "72a79d7b-fbb0-4866-a2e1-acdf14af29d4"
+        with _favorite_batches_lock:
+            _favorite_batches[batch_id] = {
+                "batch_id": batch_id,
+                "state": "running",
+                "favorite_folder": {"id": "456", "title": "My List", "url": "https://bilibili.com"},
+                "config": {
+                    "quality": "medium",
+                    "model_name": "test-model",
+                    "provider_id": "test-provider",
+                    "link": False,
+                    "screenshot": False,
+                    "format": [],
+                    "style": "minimal",
+                    "extras": "",
+                    "video_understanding": False,
+                    "video_interval": 0,
+                    "grid_size": [],
+                },
+                "videos": [{
+                    "task_id": task_id,
+                    "resume_task_id": task_id,
+                    "video_key": "BV123_p1",
+                    "bvid": "BV123",
+                    "title": "Part 1",
+                    "video_url": "https://www.bilibili.com/video/BV123?p=1",
+                    "status": "running",
+                    "error": None,
+                }],
+                "next_index": 0,
+                "current_index": None,
+                "pause_requested": False,
+                "worker_active": True,
+            }
+
+        with (
+            patch("app.routers.note.is_note_task_active", return_value=True),
+            patch("app.routers.favorites._read_task_status", return_value={}),
+            patch("app.routers.favorites.time.sleep", return_value=None),
+            patch("app.routers.favorites.time.monotonic", side_effect=[0, 301]),
+            patch("app.routers.favorites._write_batch_task_status") as write_status,
+        ):
+            run_favorite_batch(batch_id)
+
+        with _favorite_batches_lock:
+            batch = _favorite_batches.pop(batch_id)
+        self.assertEqual(batch["state"], "done")
+        self.assertEqual(batch["videos"][0]["status"], "failed")
+        write_status.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

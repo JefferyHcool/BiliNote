@@ -22,6 +22,8 @@ FAVORITE_API = "https://api.bilibili.com/x/v3/fav/resource/list"
 VIDEO_INFO_API = "https://api.bilibili.com/x/web-interface/view"
 PAGE_SIZE = 20
 logger = logging.getLogger(__name__)
+EXISTING_TASK_POLL_INTERVAL = 2
+EXISTING_TASK_TIMEOUT = 300
 
 
 class FavoritePageRequest(BaseModel):
@@ -129,10 +131,11 @@ def _read_task_status(task_id: str) -> dict:
 
 def _wait_for_existing_task(task_id: str) -> tuple[bool, str | None]:
     from app.services.note import NOTE_OUTPUT_DIR
+    from app.routers.note import is_note_task_active
 
     output_dir = Path(NOTE_OUTPUT_DIR)
-    status_path = output_dir / f"{task_id}.status.json"
     result_path = output_dir / f"{task_id}.json"
+    started_at = time.monotonic()
     while True:
         status_data = _read_task_status(task_id)
         status = status_data.get("status")
@@ -140,7 +143,15 @@ def _wait_for_existing_task(task_id: str) -> tuple[bool, str | None]:
             return False, status_data.get("message") or "笔记生成失败"
         if status == "SUCCESS" and result_path.exists():
             return True, None
-        time.sleep(2)
+        if not is_note_task_active(task_id):
+            message = status_data.get("message") or "已有笔记任务已停止，但没有生成结果"
+            _write_batch_task_status(task_id, "FAILED", message)
+            return False, message
+        if time.monotonic() - started_at >= EXISTING_TASK_TIMEOUT:
+            message = "等待已有笔记任务超时"
+            _write_batch_task_status(task_id, "FAILED", message)
+            return False, message
+        time.sleep(EXISTING_TASK_POLL_INTERVAL)
 
 
 def _run_favorite_video(video: dict, config: dict):
