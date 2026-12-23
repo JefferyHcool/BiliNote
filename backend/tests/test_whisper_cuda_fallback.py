@@ -4,6 +4,8 @@ import pathlib
 import sys
 import types
 
+import pytest
+
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "app" / "transcriber" / "whisper.py"
@@ -33,8 +35,12 @@ def _load_whisper(monkeypatch, whisper_model_cls, tmp_path, cuda_available=True)
     _stub(monkeypatch, "app")
     _stub(monkeypatch, "app.decorators")
     _stub(monkeypatch, "app.decorators.timeit", timeit=lambda func: func)
+    class _Obj:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
     _stub(monkeypatch, "app.models")
-    _stub(monkeypatch, "app.models.transcriber_model", TranscriptSegment=object, TranscriptResult=object)
+    _stub(monkeypatch, "app.models.transcriber_model", TranscriptSegment=_Obj, TranscriptResult=_Obj)
     _stub(monkeypatch, "app.transcriber")
     _stub(monkeypatch, "app.transcriber.base", Transcriber=object)
     _stub(
@@ -125,3 +131,56 @@ def test_is_cuda_uses_detection_result(monkeypatch, tmp_path):
 
     module_with_cuda = _load_whisper(monkeypatch, FakeWhisperModel, tmp_path, cuda_available=True)
     assert module_with_cuda.WhisperTranscriber.is_cuda() is True
+
+
+def test_cuda_transcribe_failure_falls_back_to_cpu(monkeypatch, tmp_path):
+    """仅推理阶段才暴露的 CUDA 错误（如缺少 cublas64_12.dll）也要回退 CPU。"""
+    calls = []
+
+    class FakeWhisperModel:
+        def __init__(self, model_size_or_path, device, compute_type, download_root):
+            self.device = device
+            calls.append((device, compute_type))
+
+        def transcribe(self, _file_path):
+            if self.device == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+
+            def _segments():
+                yield types.SimpleNamespace(start=0.0, end=1.0, text=" 你好 ")
+
+            return _segments(), types.SimpleNamespace(language="zh")
+
+    module = _load_whisper(monkeypatch, FakeWhisperModel, tmp_path, cuda_available=True)
+    purged = []
+    monkeypatch.setattr(
+        module.WhisperTranscriber,
+        "_purge_cache",
+        staticmethod(lambda model_dir, model_size: purged.append(model_size)),
+    )
+
+    transcriber = module.WhisperTranscriber(model_size="small", device="cuda")
+    result = transcriber.transcript("dummy.mp3")
+
+    assert transcriber.device == "cpu"
+    assert transcriber.compute_type == "int8"
+    assert calls == [("cuda", "float16"), ("cpu", "int8")]
+    assert purged == []
+    assert result.full_text == "你好"
+    assert result.language == "zh"
+    assert len(result.segments) == 1
+
+
+def test_cpu_transcribe_failure_raises_instead_of_returning_none(monkeypatch, tmp_path):
+    class FakeWhisperModel:
+        def __init__(self, model_size_or_path, device, compute_type, download_root):
+            pass
+
+        def transcribe(self, _file_path):
+            raise RuntimeError("cpu transcribe failed")
+
+    module = _load_whisper(monkeypatch, FakeWhisperModel, tmp_path, cuda_available=False)
+    transcriber = module.WhisperTranscriber(model_size="small", device="cpu")
+
+    with pytest.raises(RuntimeError, match="cpu transcribe failed"):
+        transcriber.transcript("dummy.mp3")

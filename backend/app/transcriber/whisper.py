@@ -129,34 +129,52 @@ class WhisperTranscriber(Transcriber):
         logger.info("未检测到可用的 CUDA，使用 CPU 推理")
         return False
 
+    def _transcribe_with_model(self, file_path: str) -> TranscriptResult:
+        """使用当前已加载的模型完成一次转写（调用与迭代都可能抛 CUDA 错误）。"""
+        segments_raw, info = self.model.transcribe(file_path)
+
+        segments = []
+        full_text = ""
+
+        for seg in segments_raw:
+            text = seg.text.strip()
+            full_text += text + " "
+            segments.append(TranscriptSegment(
+                start=seg.start,
+                end=seg.end,
+                text=text
+            ))
+
+        return TranscriptResult(
+            language=info.language,
+            full_text=full_text.strip(),
+            segments=segments,
+            raw=info
+        )
+
     @timeit
     def transcript(self, file_path: str) -> TranscriptResult:
         try:
-
-            segments_raw, info = self.model.transcribe(file_path)
-
-            segments = []
-            full_text = ""
-
-            for seg in segments_raw:
-                text = seg.text.strip()
-                full_text += text + " "
-                segments.append(TranscriptSegment(
-                    start=seg.start,
-                    end=seg.end,
-                    text=text
-                ))
-
-            result= TranscriptResult(
-                language=info.language,
-                full_text=full_text.strip(),
-                segments=segments,
-                raw=info
-            )
-            # self.on_finish(file_path, result)
-            return result
+            return self._transcribe_with_model(file_path)
         except Exception as e:
-            print(f"转写失败：{e}")
+            if self.device != "cuda":
+                logger.error(f"转写失败：{e}")
+                raise
+
+            # 部分 CUDA 运行库缺失（如 cublas64_12.dll）只在推理阶段才暴露：
+            # 此时切换 CPU 重建模型并重试，不清理模型缓存。
+            logger.warning(f"whisper-{self.model_size} 在 CUDA 上转写失败：{e}；回退到 CPU 重试")
+            self.device = "cpu"
+            if self.compute_type == "float16":
+                self.compute_type = "int8"
+
+        model_dir = get_model_dir("whisper")
+        try:
+            self.model = self._build_model(self.model_size, model_dir)
+            return self._transcribe_with_model(file_path)
+        except Exception as cpu_exc:
+            logger.error(f"CPU 转写失败：{cpu_exc}")
+            raise
 
 
     def on_finish(self,video_path:str,result: TranscriptResult)->None:
