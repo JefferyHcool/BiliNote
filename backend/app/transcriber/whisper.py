@@ -8,7 +8,7 @@ from app.transcriber.whisper_models import (
     is_local_target,
     hf_cache_dirname,
 )
-from app.utils.env_checker import is_cuda_available, is_torch_installed
+from app.utils.env_checker import is_cuda_available
 from app.utils.logger import get_logger
 from app.utils.path_helper import get_model_dir
 
@@ -51,13 +51,31 @@ class WhisperTranscriber(Transcriber):
         self.model_size = model_size
 
         model_dir = get_model_dir("whisper")
+        self.model = self._load_model_with_fallback(model_size, model_dir)
+
+    def _load_model_with_fallback(self, model_size: str, model_dir: str) -> WhisperModel:
+        """加载模型；CUDA 加载失败时自动回退 CPU，CPU 仍失败才清理缓存重下。"""
         try:
-            self.model = self._build_model(model_size, model_dir)
+            return self._build_model(model_size, model_dir)
         except Exception as e:
+            if self.device == "cuda":
+                # 常见于缺少 cuBLAS/cuDNN 运行库或 CUDA 初始化失败：模型缓存本身没问题，
+                # 不清理缓存，直接降级到 CPU 重试。
+                logger.warning(f"whisper-{model_size} 在 CUDA 上加载失败：{e}；回退到 CPU 重试")
+                self.device = "cpu"
+                if self.compute_type == "float16":
+                    self.compute_type = "int8"
+                try:
+                    return self._build_model(model_size, model_dir)
+                except Exception as cpu_exc:
+                    logger.warning(f"CPU 加载 whisper-{model_size} 失败：{cpu_exc}；清理 cache 后重新下载")
+                    self._purge_cache(model_dir, model_size)
+                    return self._build_model(model_size, model_dir)
+
             # 自愈：损坏 / 截断 / 半成品 cache → 删掉对应 HF cache 重下一次
             logger.warning(f"加载 whisper-{model_size} 失败：{e}；清理 cache 后重新下载")
             self._purge_cache(model_dir, model_size)
-            self.model = self._build_model(model_size, model_dir)
+            return self._build_model(model_size, model_dir)
 
     def _build_model(self, model_size: str, model_dir: str) -> WhisperModel:
         # resolve 把模型名映射成可加载标识：内置 size→Systran repo_id、自定义映射、
@@ -105,19 +123,11 @@ class WhisperTranscriber(Transcriber):
 
     @staticmethod
     def is_cuda() -> bool:
-        try:
-            if is_cuda_available():
-                print(" CUDA 可用，使用 GPU")
-                return True
-            elif is_torch_installed():
-                print(" 只装了 torch，但没有 CUDA，用 CPU")
-                return False
-            else:
-                print(" 还没有安装 torch，请先安装")
-                return False
-
-        except ImportError:
-            return False
+        if is_cuda_available():
+            logger.info("CUDA 可用，使用 GPU 推理")
+            return True
+        logger.info("未检测到可用的 CUDA，使用 CPU 推理")
+        return False
 
     @timeit
     def transcript(self, file_path: str) -> TranscriptResult:

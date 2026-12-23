@@ -8,6 +8,7 @@ from typing import Optional
 from app.utils.response import ResponseWrapper as R
 from app.utils.logger import get_logger
 from app.utils.path_helper import get_model_dir
+from app.utils.env_checker import get_cuda_info
 
 from app.services.cookie_manager import CookieConfigManager
 from app.services.transcriber_config_manager import TranscriberConfigManager
@@ -456,21 +457,14 @@ async def deploy_status():
     """返回部署监控所需的所有状态信息。
 
     所有子项都用 try 包起来——监控页本身不应该被任何一个子项打死。
-    特别是 torch：它只在 fast-whisper 路径用得到，用 Groq / 必剪 / 快手在线
-    引擎的轻量部署完全可以不装，那种情况这个 endpoint 不应该 500。
+    CUDA 探测优先走 CTranslate2，不依赖 torch；轻量部署 / 桌面版未装
+    torch 时也不会误报为不可用。
     """
     import os
 
     # CUDA 状态
     try:
-        import torch
-        cuda_available = torch.cuda.is_available()
-        cuda_info = {
-            "available": cuda_available,
-            "torch_installed": True,
-            "version": torch.version.cuda if cuda_available else None,
-            "gpu_name": torch.cuda.get_device_name(0) if cuda_available else None,
-        }
+        cuda_info = get_cuda_info()
     except Exception:
         cuda_info = {
             "available": False,

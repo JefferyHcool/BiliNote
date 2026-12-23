@@ -329,7 +329,8 @@ docker-compose down                                     # 停掉当前（CPU）�
 docker-compose -f docker-compose.gpu.yml up --build -d   # 用 GPU 栈重建
 ```
 
-- GPU 栈用 `backend/Dockerfile.gpu`（CUDA 12.4.1 + cuDNN 基础镜像，并额外装 torch 用于 CUDA 检测），compose 已声明 `deploy...devices: nvidia` 自动透传 GPU。
+- GPU 栈用 `backend/Dockerfile.gpu`（CUDA 12.4.1 + cuDNN 基础镜像），compose 已声明 `deploy...devices: nvidia` 自动透传 GPU。
+- CUDA 探测优先使用 CTranslate2（fast-whisper 的实际推理后端），**不再要求安装 torch**；PyInstaller 打包的桌面版也能直接识别 GPU。若 CUDA 初始化或模型加载失败（如缺少 cuBLAS / cuDNN 运行库），会自动回退 CPU 并记录 warning。
 - **数据不丢**：两套 compose 都把 `./backend` 整目录绑挂进容器，数据库 / 配置 / 已下载模型都保留。
 - 首次构建较大较慢（CUDA 基础镜像数 GB + torch），耐心等。
 
