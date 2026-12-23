@@ -47,10 +47,6 @@ class MLXWhisperTranscriber(Transcriber):
         if platform.system() != "Darwin":
             raise RuntimeError("MLX Whisper 仅支持 Apple 平台")
 
-        # 检查环境变量
-        if os.environ.get("TRANSCRIBER_TYPE") != "mlx-whisper":
-            raise RuntimeError("必须设置环境变量 TRANSCRIBER_TYPE=mlx-whisper 才能使用 MLX Whisper")
-
         self.model_size = model_size
         self.model_name = resolve_mlx_repo_id(model_size)
         self.model_path = None
