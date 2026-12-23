@@ -1,4 +1,63 @@
 import re
+from pathlib import Path
+from typing import Optional
+
+
+_VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".flv", ".mov")
+
+
+def resolve_note_formats(formats, link: bool = False, screenshot: bool = False):
+    """合并「笔记格式」列表与旧版 link/screenshot 布尔参数。
+
+    返回 (formats, want_link, want_screenshot)。后端历史上同时存在 format 列表
+    与 link/screenshot 布尔两套开关，GUI 只传 format、旧 API 调用方可能只传布尔；
+    这里统一成一份列表，避免「提示词/后处理看 format，下载/视频看布尔」的不一致。
+    """
+    resolved = list(formats or [])
+    if link and "link" not in resolved:
+        resolved.append("link")
+    if screenshot and "screenshot" not in resolved:
+        resolved.append("screenshot")
+    return resolved, "link" in resolved, "screenshot" in resolved
+
+
+def _meta_value(audio_meta, key: str):
+    if audio_meta is None:
+        return None
+    if isinstance(audio_meta, dict):
+        return audio_meta.get(key)
+    return getattr(audio_meta, key, None)
+
+
+def find_cached_video(audio_meta) -> Optional[Path]:
+    """从音频缓存元信息定位已下载到本地的视频文件（找不到返回 None）。
+
+    命中音频缓存「重新生成」时不会再次执行视频下载流程，需要靠这里找回之前
+    已下载的视频，否则原片截图 / 视频理解拿不到视频路径而被跳过。
+    """
+    candidates = []
+
+    cached_video_path = _meta_value(audio_meta, "video_path")
+    if cached_video_path:
+        candidates.append(Path(cached_video_path))
+
+    audio_file = _meta_value(audio_meta, "file_path")
+    if audio_file:
+        base = Path(audio_file)
+        for suffix in _VIDEO_SUFFIXES:
+            candidates.append(base.with_suffix(suffix))
+        video_id = _meta_value(audio_meta, "video_id")
+        if video_id:
+            for suffix in _VIDEO_SUFFIXES:
+                candidates.append(base.parent / f"{video_id}{suffix}")
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def prepend_source_link(markdown: str | None, source_url: str) -> str | None:

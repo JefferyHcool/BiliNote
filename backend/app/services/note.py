@@ -31,7 +31,12 @@ from app.services.constant import SUPPORT_PLATFORM_MAP
 from app.services.provider import ProviderService
 from app.transcriber.base import Transcriber
 from app.transcriber.transcriber_provider import get_transcriber, _transcribers
-from app.utils.note_helper import replace_content_markers, prepend_source_link
+from app.utils.note_helper import (
+    replace_content_markers,
+    prepend_source_link,
+    resolve_note_formats,
+    find_cached_video,
+)
 from app.utils.screenshot_marker import extract_screenshot_timestamps
 from app.utils.status_code import StatusCode
 from app.utils.video_helper import generate_screenshot
@@ -120,6 +125,12 @@ class NoteGenerator:
         if grid_size is None:
             grid_size = []
 
+        # 统一 format 列表与旧版 link/screenshot 布尔开关：
+        # GUI 只传 format，旧 API / 扩展可能传布尔，后端下游统一使用归一后的结果。
+        formats, want_link, want_screenshot = resolve_note_formats(
+            _format, link=link, screenshot=screenshot
+        )
+
         try:
             logger.info(f"开始生成笔记 (task_id={task_id})")
             self._update_status(task_id, TaskStatus.PARSING)
@@ -172,7 +183,7 @@ class NoteGenerator:
             # 2. 下载音频/视频
             # 有字幕时只提取元信息，不下载音视频文件（除非需要截图/视频理解）
             has_transcript = transcript is not None
-            need_full_download = not has_transcript or screenshot or video_understanding
+            need_full_download = not has_transcript or want_screenshot or video_understanding
             audio_meta = self._download_media(
                 downloader=downloader,
                 video_url=video_url,
@@ -181,7 +192,7 @@ class NoteGenerator:
                 status_phase=TaskStatus.DOWNLOADING,
                 platform=platform,
                 output_path=output_path,
-                screenshot=screenshot,
+                screenshot=want_screenshot,
                 video_understanding=video_understanding,
                 video_interval=video_interval,
                 grid_size=grid_size,
@@ -205,20 +216,20 @@ class NoteGenerator:
                 transcript=transcript,
                 gpt=gpt,
                 markdown_cache_file=markdown_cache_file,
-                link=link,
-                screenshot=screenshot,
-                formats=_format or [],
+                link=want_link,
+                screenshot=want_screenshot,
+                formats=formats,
                 style=style,
                 extras=extras,
                 video_img_urls=self.video_img_urls,
             )
 
             # 4. 截图 & 链接替换
-            if _format:
+            if formats:
                 markdown = self._post_process_markdown(
                     markdown=markdown,
                     video_path=self.video_path,
-                    formats=_format,
+                    formats=formats,
                     audio_meta=audio_meta,
                     platform=platform,
                 )
@@ -401,9 +412,26 @@ class NoteGenerator:
             logger.info(f"检测到音频缓存 ({audio_cache_file})，直接读取")
             try:
                 data = json.loads(audio_cache_file.read_text(encoding="utf-8"))
-                return AudioDownloadResult(**data)
+                cached_audio = AudioDownloadResult(**data)
             except Exception as e:
                 logger.warning(f"读取音频缓存失败，将重新下载：{e}")
+            else:
+                if screenshot or video_understanding:
+                    # 重新生成命中缓存时不会走下面的视频下载流程；需要找回本地视频
+                    # 并重新生成缩略图，否则原片截图 / 视频理解会被静默跳过。
+                    try:
+                        self._prepare_video_context(
+                            downloader=downloader,
+                            video_url=video_url,
+                            screenshot=screenshot,
+                            video_understanding=video_understanding,
+                            video_interval=video_interval,
+                            grid_size=grid_size,
+                            audio_meta=cached_audio,
+                        )
+                    except Exception as exc:
+                        logger.warning(f"音频缓存命中但准备视频/视频帧失败，跳过截图与视频理解：{exc}")
+                return cached_audio
 
         # 有字幕且不需要截图/视频理解时，只提取元信息不下载文件
         if skip_download:
@@ -427,28 +455,16 @@ class NoteGenerator:
 
         # 判断是否需要下载视频
         need_video = screenshot or video_understanding
-        if screenshot and not grid_size:
-            grid_size = [2, 2]
-
-        frame_interval = video_interval if video_interval and video_interval > 0 else 6
         if need_video:
             try:
-                logger.info("开始下载视频")
-                video_path_str = downloader.download_video(video_url)
-                self.video_path = Path(video_path_str)
-                logger.info(f"视频下载完成：{self.video_path}")
-
-                if grid_size:
-                    self.video_img_urls = VideoReader(
-                        video_path=str(self.video_path),
-                        grid_size=tuple(grid_size),
-                        frame_interval=frame_interval,
-                        unit_width=960,
-                        unit_height=540,
-                        save_quality=80,
-                    ).run()
-                else:
-                    logger.info("未指定 grid_size，跳过缩略图生成")
+                self._prepare_video_context(
+                    downloader=downloader,
+                    video_url=video_url,
+                    screenshot=screenshot,
+                    video_understanding=video_understanding,
+                    video_interval=video_interval,
+                    grid_size=grid_size,
+                )
             except Exception as exc:
                 logger.error(f"视频下载失败：{exc}")
                 self._handle_exception(task_id, exc)
@@ -471,6 +487,49 @@ class NoteGenerator:
             self._handle_exception(task_id, exc)
             raise
 
+    def _prepare_video_context(
+        self,
+        downloader: Downloader,
+        video_url: Union[str, HttpUrl],
+        screenshot: bool,
+        video_understanding: bool,
+        video_interval: int,
+        grid_size: List[int],
+        audio_meta: Optional[AudioDownloadResult] = None,
+    ) -> None:
+        """准备本地视频路径与视频缩略图（原片截图 / 视频理解共用）。
+
+        audio_meta 不为空表示命中音频缓存的重新生成：优先复用之前已下载的本地视频，
+        避免重复下载；找不到再重新下载。
+        """
+        need_video = screenshot or video_understanding
+        if not need_video:
+            return
+        if screenshot and not grid_size:
+            grid_size = [2, 2]
+
+        cached_video = find_cached_video(audio_meta) if audio_meta is not None else None
+        if cached_video is not None:
+            self.video_path = cached_video
+            logger.info(f"复用已下载视频：{self.video_path}")
+        else:
+            logger.info("开始下载视频")
+            video_path_str = downloader.download_video(video_url)
+            self.video_path = Path(video_path_str)
+            logger.info(f"视频下载完成：{self.video_path}")
+
+        frame_interval = video_interval if video_interval and video_interval > 0 else 6
+        if grid_size:
+            self.video_img_urls = VideoReader(
+                video_path=str(self.video_path),
+                grid_size=tuple(grid_size),
+                frame_interval=frame_interval,
+                unit_width=960,
+                unit_height=540,
+                save_quality=80,
+            ).run()
+        else:
+            logger.info("未指定 grid_size，跳过缩略图生成")
 
     def _get_transcript(
         self,
@@ -639,11 +698,15 @@ class NoteGenerator:
         :param platform: 平台标识，用于链接替换
         :return: 处理后的 Markdown 字符串
         """
-        if "screenshot" in formats and video_path:
-            try:
-                markdown = self._insert_screenshots(markdown, video_path)
-            except Exception as exc:
-                logger.warning("截图插入失败，跳过该步骤")
+        if "screenshot" in formats:
+            resolved_video_path = video_path or find_cached_video(audio_meta)
+            if resolved_video_path:
+                try:
+                    markdown = self._insert_screenshots(markdown, resolved_video_path)
+                except Exception as exc:
+                    logger.warning(f"截图插入失败，跳过该步骤：{exc}")
+            else:
+                logger.warning("未找到本地视频文件，跳过原片截图插入")
 
         if "link" in formats:
             try:
@@ -653,7 +716,7 @@ class NoteGenerator:
 
         return markdown
 
-    def _insert_screenshots(self, markdown: str, video_path: Path) -> str | None | Any:
+    def _insert_screenshots(self, markdown: str, video_path: Path) -> str:
         """
         扫描 Markdown 文本中所有 Screenshot 标记，并替换为实际生成的截图链接。
 
@@ -670,9 +733,9 @@ class NoteGenerator:
                 img_url = f"{IMAGE_BASE_URL.rstrip('/')}/{filename}"
                 markdown = markdown.replace(marker, f"![]({img_url})", 1)
             except Exception as exc:
+                # 单张截图失败只保留该标记，不影响其余截图与整篇笔记
                 logger.error(f"生成截图失败 (timestamp={ts})：{exc}")
-                # self._handle_exception(task_id, exc)
-                return None
+                continue
         return markdown
 
     @staticmethod
