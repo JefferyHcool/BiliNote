@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import List, Optional, Tuple, Union, Any
@@ -36,6 +37,7 @@ from app.utils.screenshot_marker import extract_screenshot_timestamps
 from app.utils.status_code import StatusCode
 from app.utils.video_helper import generate_screenshot
 from app.utils.video_reader import VideoReader
+from app.utils.task_workspace import get_task_workspace
 
 # ------------------ 环境变量与全局配置 ------------------
 
@@ -122,6 +124,9 @@ class NoteGenerator:
 
         try:
             logger.info(f"开始生成笔记 (task_id={task_id})")
+            workspace = get_task_workspace(task_id or f"untracked-{uuid.uuid4()}")
+            media_dir = Path(output_path) if output_path else workspace / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
             self._update_status(task_id, TaskStatus.PARSING)
 
             # 获取下载器与 GPT 实例
@@ -155,7 +160,7 @@ class NoteGenerator:
             if transcript is None:
                 logger.info("尝试获取平台字幕（优先于音频下载）...")
                 try:
-                    transcript = downloader.download_subtitles(video_url)
+                    transcript = downloader.download_subtitles(video_url, output_dir=str(media_dir))
                     if transcript and transcript.segments:
                         logger.info(f"成功获取平台字幕，共 {len(transcript.segments)} 段")
                         transcript_cache_file.write_text(
@@ -180,7 +185,7 @@ class NoteGenerator:
                 audio_cache_file=audio_cache_file,
                 status_phase=TaskStatus.DOWNLOADING,
                 platform=platform,
-                output_path=output_path,
+                output_path=str(media_dir),
                 screenshot=screenshot,
                 video_understanding=video_understanding,
                 video_interval=video_interval,
@@ -197,6 +202,7 @@ class NoteGenerator:
                     transcript_cache_file=transcript_cache_file,
                     status_phase=TaskStatus.TRANSCRIBING,
                     task_id=task_id,
+                    output_dir=str(media_dir),
                 )
 
             # 3. GPT 总结
@@ -393,7 +399,8 @@ class NoteGenerator:
         :param grid_size: 缩略图网格尺寸
         :return: AudioDownloadResult 对象
         """
-        task_id = audio_cache_file.stem.split("_")[0]
+        task_id = audio_cache_file.name.removesuffix("_audio.json")
+        task_workspace = get_task_workspace(task_id)
         self._update_status(task_id, status_phase)
 
         # 已有缓存，尝试加载
@@ -434,7 +441,7 @@ class NoteGenerator:
         if need_video:
             try:
                 logger.info("开始下载视频")
-                video_path_str = downloader.download_video(video_url)
+                video_path_str = downloader.download_video(video_url, output_dir=output_path)
                 self.video_path = Path(video_path_str)
                 logger.info(f"视频下载完成：{self.video_path}")
 
@@ -446,6 +453,8 @@ class NoteGenerator:
                         unit_width=960,
                         unit_height=540,
                         save_quality=80,
+                        frame_dir=str(task_workspace / "frames"),
+                        grid_dir=str(task_workspace / "grids"),
                     ).run()
                 else:
                     logger.info("未指定 grid_size，跳过缩略图生成")
@@ -480,6 +489,7 @@ class NoteGenerator:
         transcript_cache_file: Path,
         status_phase: TaskStatus,
         task_id: Optional[str] = None,
+        output_dir: Optional[str] = None,
     ) -> TranscriptResult | None:
         """
         优先获取平台字幕，没有则 fallback 到音频转写
@@ -507,7 +517,7 @@ class NoteGenerator:
         # 1. 先尝试获取平台字幕
         logger.info("尝试获取平台字幕...")
         try:
-            transcript = downloader.download_subtitles(video_url)
+            transcript = downloader.download_subtitles(video_url, output_dir=output_dir)
             if transcript and transcript.segments:
                 logger.info(f"成功获取平台字幕，共 {len(transcript.segments)} 段")
                 # 缓存结果
@@ -543,7 +553,7 @@ class NoteGenerator:
         :param status_phase: 对应的状态枚举，如 TaskStatus.TRANSCRIBING
         :return: TranscriptResult 对象
         """
-        task_id = transcript_cache_file.stem.split("_")[0]
+        task_id = transcript_cache_file.name.removesuffix("_transcript.json")
         self._update_status(task_id, status_phase)
 
         # 已有缓存，尝试加载
@@ -595,7 +605,7 @@ class NoteGenerator:
         :param extras: GPT 额外参数
         :return: 生成的 Markdown 字符串
         """
-        task_id = markdown_cache_file.stem
+        task_id = markdown_cache_file.name.removesuffix("_markdown.md")
         self._update_status(task_id, TaskStatus.SUMMARIZING)
 
         source = GPTSource(

@@ -16,6 +16,7 @@ from events import transcription_finished
 from pathlib import Path
 import os
 import shutil
+import threading
 
 
 '''
@@ -49,6 +50,7 @@ class WhisperTranscriber(Transcriber):
 
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")
         self.model_size = model_size
+        self._inference_lock = threading.RLock()
 
         model_dir = get_model_dir("whisper")
         try:
@@ -121,32 +123,30 @@ class WhisperTranscriber(Transcriber):
 
     @timeit
     def transcript(self, file_path: str) -> TranscriptResult:
-        try:
+        with self._inference_lock:
+            try:
+                segments_raw, info = self.model.transcribe(file_path)
 
-            segments_raw, info = self.model.transcribe(file_path)
+                segments = []
+                full_text = ""
 
-            segments = []
-            full_text = ""
+                for seg in segments_raw:
+                    text = seg.text.strip()
+                    full_text += text + " "
+                    segments.append(TranscriptSegment(
+                        start=seg.start,
+                        end=seg.end,
+                        text=text
+                    ))
 
-            for seg in segments_raw:
-                text = seg.text.strip()
-                full_text += text + " "
-                segments.append(TranscriptSegment(
-                    start=seg.start,
-                    end=seg.end,
-                    text=text
-                ))
-
-            result= TranscriptResult(
-                language=info.language,
-                full_text=full_text.strip(),
-                segments=segments,
-                raw=info
-            )
-            # self.on_finish(file_path, result)
-            return result
-        except Exception as e:
-            print(f"转写失败：{e}")
+                return TranscriptResult(
+                    language=info.language,
+                    full_text=full_text.strip(),
+                    segments=segments,
+                    raw=info
+                )
+            except Exception as e:
+                print(f"转写失败：{e}")
 
 
     def on_finish(self,video_path:str,result: TranscriptResult)->None:

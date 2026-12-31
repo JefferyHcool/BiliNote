@@ -1,5 +1,7 @@
+import os
 import re
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import requests
 
 
@@ -104,3 +106,50 @@ def extract_bilibili_p_number(url: str) -> Optional[int]:
             return p_val
 
     return None
+
+
+_TRACKING_QUERY_KEYS = {
+    "spm_id_from", "vd_source", "from_spmid", "from_source", "share_source",
+    "share_medium", "share_plat", "share_session_id", "share_tag", "share_id",
+    "broadcast_type", "plat_id", "timestamp", "unique_k",
+}
+
+
+def _canonical_web_url(url: str) -> str:
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is not None:
+        host = f"{host}:{port}"
+    path = re.sub(r"/{2,}", "/", parts.path) or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_QUERY_KEYS
+    ]
+    query.sort()
+    return urlunsplit(("https" if parts.scheme in ("http", "https") else parts.scheme, host, path, urlencode(query), ""))
+
+
+def build_task_identity(url: str, platform: str) -> str:
+    """返回跨 URL 写法稳定的任务标识；无法识别 ID 时退回规范 URL。"""
+    platform = platform.strip().lower()
+    if platform == "local":
+        return f"local:{os.path.normcase(os.path.abspath(os.path.expanduser(url.strip())))}"
+
+    resolved = url
+    if platform == "bilibili" and "b23.tv" in url:
+        resolved = resolve_bilibili_short_url(url) or url
+    video_id = extract_video_id(resolved, platform)
+    if video_id:
+        if platform == "bilibili":
+            return f"bilibili:{video_id}:p{extract_bilibili_p_number(resolved) or 1}"
+        return f"{platform}:{video_id}"
+    return f"{platform}:url:{_canonical_web_url(url)}"

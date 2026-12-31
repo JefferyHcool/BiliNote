@@ -1,12 +1,13 @@
 # app/routers/note.py
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel, validator, field_validator, model_validator
 from dataclasses import asdict
 
@@ -17,7 +18,8 @@ from app.exceptions.note import NoteError
 from app.services.note import NoteGenerator, logger
 from app.services.task_serial_executor import task_serial_executor
 from app.utils.response import ResponseWrapper as R
-from app.utils.url_parser import extract_video_id, normalize_video_url
+from app.utils.note_status import write_task_status
+from app.utils.url_parser import build_task_identity, normalize_video_url
 from app.validators.video_url_validator import is_supported_video_url
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
@@ -54,6 +56,13 @@ class VideoRequest(BaseModel):
     # 跳过 download_subtitles 和音频转写。形如：
     #   {"language": "zh", "full_text": "...", "segments": [{"start","end","text"}, ...]}
     prefetched_transcript: Optional[dict] = None
+
+    @field_validator("task_id")
+    @classmethod
+    def validate_task_id(cls, task_id):
+        if task_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", task_id):
+            raise ValueError("task_id 只能包含字母、数字、下划线和连字符，且不超过 128 个字符")
+        return task_id
 
     @model_validator(mode="before")
     @classmethod
@@ -148,8 +157,8 @@ def run_note_task(task_id: str, video_url: str, platform: str, quality: Download
             grid_size=grid_size,
         )
 
-    logger.info(f"任务进入执行队列 (task_id={task_id})")
-    note = task_serial_executor.run(_execute_note_task)
+    logger.info(f"任务开始执行 (task_id={task_id})")
+    note = _execute_note_task()
     logger.info(f"Note generated: {task_id}")
     if not note or not note.markdown:
         logger.warning(f"任务 {task_id} 执行失败，跳过保存")
@@ -186,8 +195,38 @@ async def upload(file: UploadFile = File(...)):
     return R.success({"url": f"/uploads/{file.filename}"})
 
 
+def _mark_task_failed(task_id: str, exc: Exception) -> None:
+    status_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}.status.json")
+    try:
+        if os.path.exists(status_path):
+            with open(status_path, "r", encoding="utf-8") as f:
+                if json.load(f).get("status") == TaskStatus.SUCCESS.value:
+                    return
+    except (OSError, ValueError):
+        pass
+    write_task_status(task_id, TaskStatus.FAILED, f"任务执行异常: {exc}")
+
+
+def _active_task_info(active) -> dict:
+    task_id = active.task_id
+    status = TaskStatus.PENDING.value if active.state == "QUEUED" else TaskStatus.PARSING.value
+    title = ""
+    try:
+        status_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}.status.json")
+        if os.path.exists(status_path):
+            with open(status_path, "r", encoding="utf-8") as f:
+                status = json.load(f).get("status") or status
+        audio_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}_audio.json")
+        if os.path.exists(audio_path):
+            with open(audio_path, "r", encoding="utf-8") as f:
+                title = json.load(f).get("title") or ""
+    except (OSError, ValueError):
+        pass
+    return {"task_id": task_id, "status": status, "title": title}
+
+
 @router.post("/generate_note")
-def generate_note(data: VideoRequest, background_tasks: BackgroundTasks):
+def generate_note(data: VideoRequest):
     try:
         # 就绪门禁：本地转写引擎（fast-whisper / mlx-whisper）必须等模型下载完才能跑视频，
         # 否则任务会卡在首次下载（慢 / OOM / 截断），用户只看到一个静默失败的任务。
@@ -208,15 +247,6 @@ def generate_note(data: VideoRequest, background_tasks: BackgroundTasks):
                     },
                 )
 
-        video_id = extract_video_id(data.video_url, data.platform)
-        # if not video_id:
-        #     raise HTTPException(status_code=400, detail="无法提取视频 ID")
-        # existing = get_task_by_video(video_id, data.platform)
-        # if existing:
-        #     return R.error(
-        #         msg='笔记已生成，请勿重复发起',
-        #
-        #     )
         if data.task_id:
             # 如果传了task_id，说明是重试！
             task_id = data.task_id
@@ -225,19 +255,41 @@ def generate_note(data: VideoRequest, background_tasks: BackgroundTasks):
             # 正常新建任务
             task_id = str(uuid.uuid4())
 
-        # 统一先写入 PENDING，表示已进入队列等待串行执行
-        NoteGenerator()._update_status(task_id, TaskStatus.PENDING)
+        identity = build_task_identity(data.video_url, data.platform)
+        reservation, active = task_serial_executor.reserve(identity, task_id)
+        if active is not None:
+            logger.info(f"拦截重复任务 (task_id={task_id}, active_task_id={active.task_id})")
+            return R.error(
+                msg="该视频正在生成中，已为你定位到原任务，没有重复创建。",
+                code=409,
+                data={
+                    "reason": "duplicate_active_task",
+                    "existing_task": _active_task_info(active),
+                },
+            )
 
-        # 客户端已经抓好字幕的话，写到转写缓存文件，NoteGenerator 的 cache-hit 逻辑会直接用上
-        if data.prefetched_transcript:
-            try:
-                _persist_prefetched_transcript(task_id, data.prefetched_transcript)
-            except Exception as e:
-                logger.warning(f"写入预取字幕失败 (task_id={task_id}): {e}")
+        try:
+            # 统一先写入 PENDING，表示已进入队列等待执行
+            write_task_status(task_id, TaskStatus.PENDING)
 
-        background_tasks.add_task(run_note_task, task_id, data.video_url, data.platform, data.quality, data.link,
-                                  data.screenshot, data.model_name, data.provider_id, data.format, data.style,
-                                  data.extras, data.video_understanding, data.video_interval, data.grid_size)
+            # 客户端已经抓好字幕的话，写到转写缓存文件，NoteGenerator 的 cache-hit 逻辑会直接用上
+            if data.prefetched_transcript:
+                try:
+                    _persist_prefetched_transcript(task_id, data.prefetched_transcript)
+                except Exception as e:
+                    logger.warning(f"写入预取字幕失败 (task_id={task_id}): {e}")
+
+            task_serial_executor.start(
+                reservation,
+                lambda: run_note_task(task_id, data.video_url, data.platform, data.quality, data.link,
+                                      data.screenshot, data.model_name, data.provider_id, data.format, data.style,
+                                      data.extras, data.video_understanding, data.video_interval, data.grid_size),
+                on_error=_mark_task_failed,
+            )
+        except Exception as exc:
+            task_serial_executor.release(reservation)
+            _mark_task_failed(task_id, exc)
+            raise
         return R.success({"task_id": task_id})
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
