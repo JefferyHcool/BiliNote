@@ -1,4 +1,11 @@
 import os
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--native-dialog"]:
+    from app.utils.native_dialog import main as native_dialog_main
+
+    raise SystemExit(native_dialog_main(sys.argv[2:]))
+
 from contextlib import asynccontextmanager
 
 import uvicorn
