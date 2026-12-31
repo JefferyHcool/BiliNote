@@ -15,6 +15,7 @@ from app.exceptions.exception_handlers import register_exception_handlers
 # from app.db.provider_dao import init_provider_table
 from app.utils.logger import get_logger
 from app import create_app
+from app.services.task_serial_executor import task_serial_executor
 from app.services.transcriber_config_manager import TranscriberConfigManager
 from events import register_handler
 from ffmpeg_helper import ensure_ffmpeg_or_raise
@@ -55,6 +56,9 @@ async def lifespan(app: FastAPI):
         logger.info(
             f"           当前转写器: type={_cfg['transcriber_type']}, "
             f"model_size={_cfg['whisper_model_size']}"
+        )
+        logger.info(
+            f"           任务并行数: {task_serial_executor.max_workers}（TASK_MAX_WORKERS）"
         )
 
         logger.info("[startup 4/5] seed_default_providers() — 初始化默认 LLM 供应商")

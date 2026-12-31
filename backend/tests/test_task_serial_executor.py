@@ -1,121 +1,140 @@
-import importlib.util
-import os
-import pathlib
 import threading
 import time
-import unittest
+
+import pytest
+
+from app.services.task_serial_executor import ConcurrentTaskExecutor
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-MODULE_PATH = ROOT / "app" / "services" / "task_serial_executor.py"
-spec = importlib.util.spec_from_file_location("task_serial_executor", MODULE_PATH)
-if spec is None or spec.loader is None:
-    raise ImportError("task_serial_executor module spec not found")
-task_serial_executor = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(task_serial_executor)
-executor_module = task_serial_executor
-SerialTaskExecutor = executor_module.SerialTaskExecutor
-ConcurrentTaskExecutor = executor_module.ConcurrentTaskExecutor
+def test_different_videos_run_in_parallel():
+    executor = ConcurrentTaskExecutor(max_workers=2)
+    lock = threading.Lock()
+    both_started = threading.Event()
+    release = threading.Event()
+    active = 0
+    peak = 0
+
+    def work():
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                both_started.set()
+        release.wait(3)
+        with lock:
+            active -= 1
+
+    try:
+        for index in range(2):
+            reservation, active_task = executor.reserve(f"video-{index}", f"task-{index}")
+            assert active_task is None
+            executor.start(reservation, work)
+        assert both_started.wait(1)
+        assert peak == 2
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
 
 
-class TestTaskExecutor(unittest.TestCase):
-    """task_serial_executor.py 的名字是历史包袱：c105342 已经把串行锁换成
-    ThreadPoolExecutor（并发上限 = TASK_MAX_WORKERS，默认 3），只保留
-    SerialTaskExecutor 作为兼容别名。原先这里断言 "peak_active == 1"，
-    即要求严格串行，与实现有意提供的并发相矛盾，所以无论测试顺序如何都恒失败。
-    下面按真实契约来断言。
-    """
+def test_bounded_pool_queues_extra_video():
+    executor = ConcurrentTaskExecutor(max_workers=1)
+    first_started = threading.Event()
+    second_started = threading.Event()
+    release = threading.Event()
 
-    def _make(self, **kwargs):
-        executor = SerialTaskExecutor(**kwargs)
-        self.addCleanup(executor.shutdown)
-        return executor
+    def first():
+        first_started.set()
+        release.wait(3)
 
-    def test_run_returns_result_to_the_caller(self):
-        executor = self._make(max_workers=2)
-        self.assertEqual(executor.run(lambda a, b: a + b, 2, 3), 5)
-        self.assertEqual(executor.run(lambda *, scale: scale * 2, scale=4), 8)
+    def second():
+        second_started.set()
 
-    def test_run_propagates_worker_exceptions(self):
-        def boom():
-            raise ValueError("transcribe failed")
-
-        executor = self._make(max_workers=1)
-        with self.assertRaises(ValueError):
-            executor.run(boom)
-
-    def test_concurrency_is_capped_at_max_workers(self):
-        """并发是允许的，但绝不能越过 max_workers——这是它唯一的资源约束。"""
-        workers = 3
-        executor = self._make(max_workers=workers)
-        state_lock = threading.Lock()
-        state = {"active": 0, "peak_active": 0, "done": 0}
-
-        def critical_work():
-            with state_lock:
-                state["active"] += 1
-                state["peak_active"] = max(state["peak_active"], state["active"])
-            time.sleep(0.05)
-            with state_lock:
-                state["active"] -= 1
-                state["done"] += 1
-
-        threads = [
-            threading.Thread(target=lambda: executor.run(critical_work))
-            for _ in range(workers + 5)
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        self.assertEqual(state["done"], workers + 5)
-        self.assertLessEqual(state["peak_active"], workers)
-
-    def test_tasks_actually_run_in_parallel(self):
-        """反向锁死另一个方向：不许有人再把它悄悄改回串行。
-
-        两个任务在同一道 barrier 上会合；若执行器串行，第一个任务会永远等不到
-        同伴，barrier 超时 -> 本用例失败。
-        """
-        executor = self._make(max_workers=2)
-        barrier = threading.Barrier(2, timeout=10)
-        outcomes = []
-
-        def rendezvous():
-            try:
-                barrier.wait()
-                return "met"
-            except threading.BrokenBarrierError:
-                return "serialized"
-
-        threads = [
-            threading.Thread(target=lambda: outcomes.append(executor.run(rendezvous)))
-            for _ in range(2)
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        self.assertEqual(sorted(outcomes), ["met", "met"])
-
-    def test_default_worker_count_comes_from_env(self):
-        os.environ["TASK_MAX_WORKERS"] = "2"
-        self.addCleanup(os.environ.pop, "TASK_MAX_WORKERS")
-        executor = SerialTaskExecutor()
-        self.addCleanup(executor.shutdown)
-        self.assertEqual(executor._max_workers, 2)
-
-    def test_serial_alias_is_still_exported(self):
-        """路由和调用方按旧名字 import，别名不能悄悄消失。"""
-        self.assertIs(SerialTaskExecutor, ConcurrentTaskExecutor)
-        self.assertIsInstance(executor_module.task_serial_executor, ConcurrentTaskExecutor)
+    try:
+        first_reservation, _ = executor.reserve("video-a", "task-a")
+        executor.start(first_reservation, first)
+        assert first_started.wait(1)
+        second_reservation, _ = executor.reserve("video-b", "task-b")
+        assert second_reservation.state == "QUEUED"
+        executor.start(second_reservation, second)
+        assert not second_started.wait(0.1)
+        release.set()
+        assert second_started.wait(1)
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_duplicate_key_or_task_id_is_rejected_while_active():
+    executor = ConcurrentTaskExecutor(max_workers=2)
+    release = threading.Event()
+    started = threading.Event()
+
+    def work():
+        started.set()
+        release.wait(3)
+
+    try:
+        first, _ = executor.reserve("video-a", "task-a")
+        executor.start(first, work)
+        assert started.wait(1)
+
+        duplicate_key, active = executor.reserve("video-a", "task-b")
+        assert duplicate_key is None
+        assert active.task_id == "task-a"
+        assert active.state == "RUNNING"
+
+        duplicate_id, active = executor.reserve("video-b", "task-a")
+        assert duplicate_id is None
+        assert active.task_id == "task-a"
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_failure_notifies_and_releases_reservation():
+    executor = ConcurrentTaskExecutor(max_workers=1)
+    failure = threading.Event()
+    captured = []
+
+    def fail():
+        raise RuntimeError("boom")
+
+    def on_error(task_id, exc):
+        captured.append((task_id, str(exc)))
+        failure.set()
+
+    try:
+        reservation, _ = executor.reserve("video-a", "task-a")
+        executor.start(reservation, fail, on_error)
+        assert failure.wait(1)
+    finally:
+        executor.shutdown(wait=True)
+    assert captured == [("task-a", "boom")]
+
+    retry, active = executor.reserve("video-a", "task-b")
+    assert active is None
+    executor.release(retry)
+
+
+def test_submit_failure_releases_reservation(monkeypatch):
+    executor = ConcurrentTaskExecutor(max_workers=1)
+
+    def broken_submit(*args, **kwargs):
+        raise RuntimeError("pool closed")
+
+    try:
+        reservation, _ = executor.reserve("video-a", "task-a")
+        monkeypatch.setattr(executor._pool, "submit", broken_submit)
+        with pytest.raises(RuntimeError, match="pool closed"):
+            executor.start(reservation, lambda: None)
+        retry, active = executor.reserve("video-a", "task-b")
+        assert active is None
+        executor.release(retry)
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_worker_count_must_be_positive():
+    with pytest.raises(ValueError):
+        ConcurrentTaskExecutor(max_workers=0)

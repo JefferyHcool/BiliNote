@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import threading
 from typing import Optional
 
 import chromadb
@@ -12,6 +13,7 @@ logger = get_logger(__name__)
 
 NOTE_OUTPUT_DIR = os.getenv("NOTE_OUTPUT_DIR", "note_results")
 VECTOR_DB_DIR = os.getenv("VECTOR_DB_DIR", "vector_db")
+_VECTOR_WRITE_LOCK = threading.RLock()
 
 
 def _chunk_markdown(markdown: str) -> list[dict]:
@@ -116,6 +118,10 @@ class VectorStoreManager:
         return task_id
 
     def index_task(self, task_id: str) -> None:
+        with _VECTOR_WRITE_LOCK:
+            self._index_task_locked(task_id)
+
+    def _index_task_locked(self, task_id: str) -> None:
         """读取笔记结果并建立向量索引。"""
         result_path = os.path.join(NOTE_OUTPUT_DIR, f"{task_id}.json")
         if not os.path.exists(result_path):
@@ -205,12 +211,13 @@ class VectorStoreManager:
 
     def delete_index(self, task_id: str) -> None:
         """删除指定任务的向量索引。"""
-        col_name = self._collection_name(task_id)
-        try:
-            self._client.delete_collection(col_name)
-            logger.info(f"已删除向量索引: {task_id}")
-        except Exception:
-            pass
+        with _VECTOR_WRITE_LOCK:
+            col_name = self._collection_name(task_id)
+            try:
+                self._client.delete_collection(col_name)
+                logger.info(f"已删除向量索引: {task_id}")
+            except Exception:
+                pass
 
     def is_indexed(self, task_id: str) -> bool:
         """检查指定任务是否已建立完整索引（含 meta 信息）。"""

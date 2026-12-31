@@ -1,6 +1,6 @@
 import pytest
 
-from app.utils.url_parser import normalize_video_url
+from app.utils.url_parser import build_task_identity, normalize_video_url
 from app.validators.video_url_validator import VideoRequest
 
 
@@ -65,3 +65,44 @@ def test_note_router_request_accepts_watchlater():
 def test_video_request_youtube_unaffected():
     req = VideoRequest(url="https://www.youtube.com/watch?v=dQw4w9WgXcQ", platform="youtube")
     assert str(req.url) == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+def test_task_identity_bilibili_ignores_tracking_and_preserves_part():
+    first = build_task_identity(
+        "https://www.bilibili.com/video/BV1fW411w7fK?p=2&utm_source=share", "bilibili"
+    )
+    second = build_task_identity(
+        "https://www.bilibili.com/list/watchlater/?bvid=BV1fW411w7fK&p=2&vd_source=abc", "bilibili"
+    )
+    other_part = build_task_identity(
+        "https://www.bilibili.com/video/BV1fW411w7fK?p=3", "bilibili"
+    )
+    assert first == second == "bilibili:BV1fW411w7fK:p2"
+    assert other_part == "bilibili:BV1fW411w7fK:p3"
+
+
+def test_task_identity_resolves_bilibili_short_link(monkeypatch):
+    from app.utils import url_parser
+    monkeypatch.setattr(
+        url_parser,
+        "resolve_bilibili_short_url",
+        lambda url: "https://www.bilibili.com/video/BV1fW411w7fK?p=4",
+    )
+    assert build_task_identity("https://b23.tv/example", "bilibili") == "bilibili:BV1fW411w7fK:p4"
+
+
+def test_task_identity_youtube_url_variants():
+    canonical = build_task_identity("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube")
+    assert build_task_identity("https://youtu.be/dQw4w9WgXcQ?t=10", "youtube") == canonical
+    assert build_task_identity("https://www.youtube.com/shorts/dQw4w9WgXcQ", "youtube") == canonical
+
+
+def test_task_identity_local_path_is_normalized(tmp_path):
+    path = tmp_path / "folder" / ".." / "video.mp4"
+    assert build_task_identity(str(path), "local") == f"local:{str(path.resolve()).lower()}"
+
+
+def test_task_identity_fallback_strips_tracking_and_sorts_query():
+    first = build_task_identity("http://www.example.com:bad//a/?b=2&utm_source=x&a=1#part", "other")
+    second = build_task_identity("https://example.com/a?a=1&b=2", "other")
+    assert first == second == "other:url:https://example.com/a?a=1&b=2"
