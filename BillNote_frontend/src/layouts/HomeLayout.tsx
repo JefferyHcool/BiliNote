@@ -1,5 +1,5 @@
 import React, { FC, useRef, useState } from 'react'
-import { SlidersHorizontal, PanelLeftClose, PanelLeftOpen, History as HistoryIcon } from 'lucide-react'
+import { BotMessageSquare, PanelLeftClose, PanelLeftOpen, History as HistoryIcon } from 'lucide-react'
 import {
   Tooltip,
   TooltipContent,
@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/tooltip.tsx'
 
 import { Link } from 'react-router-dom'
+import { Button } from '@/components/ui/button'
 import { ResizablePanel, ResizablePanelGroup, ResizableHandle } from '@/components/ui/resizable'
 import { ScrollArea } from "@/components/ui/scroll-area.tsx"
 import type { ImperativePanelHandle } from 'react-resizable-panels'
@@ -20,7 +21,6 @@ interface IProps {
 }
 
 const HomeLayout: FC<IProps> = ({ NoteForm, Preview, History }) => {
-  const [, setShowSettings] = useState(false)
   const [isLeftCollapsed, setIsLeftCollapsed] = useState(false)
   const [isMiddleCollapsed, setIsMiddleCollapsed] = useState(false)
   const leftPanelRef = useRef<ImperativePanelHandle>(null)
@@ -64,18 +64,12 @@ const HomeLayout: FC<IProps> = ({ NoteForm, Preview, History }) => {
                     </TooltipContent>
                   </Tooltip>
                 </TooltipProvider>
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger onClick={() => setShowSettings(true)}>
-                      <Link to={'/settings'}>
-                        <SlidersHorizontal className="text-muted-foreground hover:text-primary cursor-pointer" />
-                      </Link>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <span>全局配置</span>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
+                <Button asChild variant="outline" size="sm" title="配置 AI 模型与供应商">
+                  <Link to="/settings/model">
+                    <BotMessageSquare />
+                    配置
+                  </Link>
+                </Button>
               </div>
             </header>
             <ScrollArea className="flex-1 overflow-auto">
