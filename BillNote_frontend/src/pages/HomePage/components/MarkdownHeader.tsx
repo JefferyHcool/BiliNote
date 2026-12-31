@@ -1,11 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Copy, Download, BrainCircuit, MessageSquare } from 'lucide-react'
+import { Copy, BrainCircuit, MessageSquare } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Badge } from '@/components/ui/badge'
+import { MarkdownExportMenu } from './MarkdownExportMenu'
 
 interface VersionNote {
   ver_id: string
@@ -25,7 +26,8 @@ interface NoteHeaderProps {
   style: string
   noteStyles: { value: string; label: string }[]
   onCopy: () => void
-  onDownload: () => void
+  exportTitle: string
+  exportContent: string
   createAt?: string | Date
   setShowTranscribe: (show: boolean) => void
   showChat?: false | 'half' | 'full'
@@ -41,7 +43,8 @@ export function MarkdownHeader({
   style,
   noteStyles,
   onCopy,
-  onDownload,
+  exportTitle,
+  exportContent,
   createAt,
   showTranscribe,
   setShowTranscribe,
@@ -158,17 +161,7 @@ export function MarkdownHeader({
           </Tooltip>
         </TooltipProvider>
 
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button onClick={onDownload} variant="ghost" size="sm" className="h-8 px-2">
-                <Download className="mr-1.5 h-4 w-4" />
-                <span className="text-sm">导出 Markdown</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>下载为 Markdown 文件</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <MarkdownExportMenu title={exportTitle} content={exportContent} />
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>

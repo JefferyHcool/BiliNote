@@ -1,0 +1,442 @@
+.markdown-export-trigger {
+  position: relative;
+  display: inline-flex;
+}
+
+.markdown-export-badge {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--background);
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.markdown-export-spin {
+  animation: markdown-export-spin 0.85s linear infinite;
+}
+
+@keyframes markdown-export-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.markdown-export-popover .ant-popover-inner {
+  padding: 0;
+  border-radius: 13px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.markdown-export-panel {
+  width: min(400px, calc(100vw - 32px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.markdown-export-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 9px;
+}
+
+.markdown-export-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.markdown-export-heading-main {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.markdown-export-heading-meta {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.markdown-export-panel-body {
+  padding: 0 16px 16px;
+}
+
+.markdown-export-directory {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--muted);
+}
+
+.markdown-export-directory-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.markdown-export-directory-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+
+.markdown-export-path {
+  display: block;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 11px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-export-directory-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.markdown-export-mini-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.markdown-export-mini-button svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.markdown-export-mini-button:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.markdown-export-mini-button:focus-visible,
+.markdown-export-link-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.markdown-export-mini-button:disabled,
+.markdown-export-link-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.markdown-export-change-button {
+  padding: 0 7px;
+}
+
+.markdown-export-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 2px 11px;
+}
+
+.markdown-export-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.markdown-export-toggle-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.markdown-export-toggle-hint {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.markdown-export-panel .markdown-export-start {
+  width: 100%;
+  font-size: 12px;
+}
+
+.markdown-export-start svg {
+  width: 14px;
+  height: 14px;
+}
+
+.markdown-export-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--destructive);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.markdown-export-error svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+}
+
+.markdown-export-error-state,
+.markdown-export-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 20px 16px 26px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.markdown-export-error-state p,
+.markdown-export-loading p {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.markdown-export-error-state .markdown-export-state-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--destructive);
+}
+
+.markdown-export-loading > svg {
+  width: 20px;
+  height: 20px;
+  color: var(--muted-foreground);
+}
+
+.markdown-export-history {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.markdown-export-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.markdown-export-history-title {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.markdown-export-link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.markdown-export-link-button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.markdown-export-empty {
+  margin: 0;
+  padding: 17px 0 3px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-align: center;
+}
+
+.markdown-export-jobs {
+  display: flex;
+  flex-direction: column;
+  max-height: 264px;
+  margin: 4px -6px 0;
+  padding: 0 6px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.markdown-export-job {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown-export-job:last-child {
+  border-bottom: 0;
+}
+
+.markdown-export-job-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.markdown-export-job-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.markdown-export-job-icon.is-active {
+  color: var(--foreground);
+}
+
+.markdown-export-job-icon.is-completed {
+  color: var(--primary);
+}
+
+.markdown-export-job-icon.is-failed {
+  color: var(--destructive);
+}
+
+.markdown-export-job-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.markdown-export-job-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.markdown-export-job-name {
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-export-job-status {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.markdown-export-job-status.is-completed {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.markdown-export-job-status.is-failed {
+  color: var(--destructive);
+  font-weight: 600;
+}
+
+.markdown-export-progress {
+  height: 4px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.markdown-export-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 220ms ease;
+}
+
+.markdown-export-job-error {
+  margin: 5px 0 0;
+  color: var(--destructive);
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.markdown-export-job-path {
+  overflow: hidden;
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-export-job-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown-export-job-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-right: -4px;
+}
+
+.markdown-export-job-actions .markdown-export-mini-button {
+  min-width: 24px;
+  height: 24px;
+}
